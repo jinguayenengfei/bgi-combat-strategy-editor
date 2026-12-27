@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import crypto from 'node:crypto';
 import { readSources, findSampleJson, root } from './build.mjs';
 import { createDom } from './dom.mjs';
 
@@ -50,7 +51,7 @@ function check(name, fn) {
 
 // 触发 boot
 // 触发 boot 前：把模板里声明的静态元素挂到根上（模拟 index.html 里已有的 #paneInfo 等）
-const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
+const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'paneTimeline', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
 for (const id of STATIC_IDS) dom.document.mount(dom.document.getElementById(id));
 
 check('boot() 启动', () => { dom.window.dispatch('DOMContentLoaded'); return 'ok'; });
@@ -74,6 +75,43 @@ check('预览页渲染', () => {
   const html = dom.window.$('panePreview').innerHTML;
   if (!html.includes('优先级排序预览')) throw new Error('预览表缺失');
   return html.length + ' 字符';
+});
+
+check('动作轴预览页渲染（切页不抛异常）', () => {
+  // 冒烟：页签存在、面板被渲染出队伍区 / 时间轴区 / 设置区；未选满队伍时显示空状态
+  g('setTab("timeline")');
+  const pane = dom.window.$('paneTimeline');
+  if (!pane) throw new Error('paneTimeline 缺失');
+  const html = pane.innerHTML;
+  if (!html.includes('选择队伍角色')) throw new Error('动作轴预览页缺少队伍区');
+  if (!html.includes('战斗时间轴预览')) throw new Error('动作轴预览页缺少时间轴区');
+  if (!html.includes('时间轴模拟设置')) throw new Error('动作轴预览页缺少模拟设置表单');
+  if (!html.includes('请先选择 4 人队伍')) throw new Error('未选满队伍时应显示空状态');
+  if (!html.includes('data-kind="tl" data-field="ping.min"')) throw new Error('模拟设置字段未按 data-kind="tl" 渲染');
+  g('setTab("preview")');
+  return html.length + ' 字符';
+});
+
+check('动作轴预览：改模拟设置不写策略草稿（设置只存 LS_TIMELINE）', () => {
+  g('setTab("timeline")');
+  const beforeJson = g('JSON.stringify(buildJson())');
+  const beforeDraft = g('localStorage.getItem(LS_DRAFT)');
+  const el = dom.window.document.querySelector('[data-kind="tl"][data-field="ping.avg"]');
+  if (!el) throw new Error('时间轴设置字段 ping.avg 不存在');
+  el.value = '90';
+  el.dispatch('input', { target: el });
+  if (!g('state').ui.timeline || g('state').ui.timeline.ping.avg !== 90) throw new Error('设置没有写进 state.ui.timeline');
+  if (g('JSON.stringify(buildJson())') !== beforeJson) throw new Error('改模拟设置不应改动策略模型');
+  if (g('localStorage.getItem(LS_DRAFT)') !== beforeDraft) throw new Error('改模拟设置不应写策略草稿');
+  if (g('app')._saveTimer) throw new Error('改模拟设置不应排策略自动保存定时器');
+  // 设置写 LS_TIMELINE 是节流的（300ms 尾部补一次）：这里手动落一次，验证落盘内容只含设置、不含内存字段
+  if (!g('app')._tlSaveTimer) throw new Error('改模拟设置应排一个 LS_TIMELINE 节流保存');
+  g('saveTlSettings(state.ui.timeline)');
+  const saved = g('JSON.parse(localStorage.getItem(LS_TIMELINE) || "null")');
+  if (!saved || !saved.ping || saved.ping.avg !== 90) throw new Error('设置没有写进 LS_TIMELINE');
+  if (saved._result || saved._axes || saved._computing) throw new Error('LS_TIMELINE 不应保存模拟结果 / 内存字段');
+  g('setTab("preview")');
+  return 'ok';
 });
 
 check('侧栏校验面板渲染', () => {
@@ -183,37 +221,50 @@ check('导出 -> 导入回读一致', () => {
 });
 
 check('导入示例策略 + 重排编号', () => {
-  const sample = JSON.parse(fs.readFileSync(findSampleJson(), 'utf8'));
+  // P6 迁移：旧编号样例用 examples/龙王单人.json（主样例《编辑测试》编号已合规，无需重排）
+  const sample = JSON.parse(fs.readFileSync(findSampleJson('龙王单人.json'), 'utf8'));
   const res = g('analyzeImport')(sample);
   if (res.fatal.length) throw new Error(res.fatal.join('；'));
-  if (!res.problems.some(p => p.kind === 'index')) throw new Error('示例策略本应有编号问题');
+  if (!res.problems.some(p => p.kind === 'index')) throw new Error('旧编号示例策略本应有编号问题');
   g('applyImport')(res);
   const plan = g('planRenumber')();
   if (plan.error) throw new Error(plan.error);
   g('applyRenumber')(plan);
   const v = g('validateStrategy')();
   if (v.errors.length) throw new Error('重排后仍有错误：' + v.errors.map(e => e.text).slice(0, 3).join(' | '));
-  const chest = g('state').strategy.actions.find(a => a.name === '检查战斗结束');
-  if (chest.index !== 1) throw new Error('类型 0 动作 index 应为 1，实际 ' + chest.index);
-  const furina = g('state').strategy.actions.find(a => a.name === '芙芙e');
-  if (furina.index !== 43111) throw new Error('芙芙e 应重排为 43111，实际 ' + furina.index);
+  const spray = g('state').strategy.actions.find(a => a.name === '龙王-喷水');
+  if (spray.index !== 83101) throw new Error('龙王-喷水 应重排为 83101，实际 ' + spray.index);
+  const e = g('state').strategy.actions.find(a => a.name === '龙王-e');
+  if (e.index !== 13101) throw new Error('龙王-e 应重排为 13101，实际 ' + e.index);
   return `${g('state').strategy.actions.length} 条动作，错误 0，警告 ${v.warnings.length}`;
 });
 
 check('条件引用随重排同步改写', () => {
   const acts = g('state').strategy.actions;
-  const akf = acts.find(a => a.name === '爱可菲q');
-  // 原： (low-hp || since(41)<3) && q-ready   41 → 芙芙q 的新编号
-  const furinaQ = acts.find(a => a.name === '芙芙q');
-  if (!akf.conditionText.includes(String(furinaQ.index))) throw new Error('引用未改写：' + akf.conditionText + '（应为 ' + furinaQ.index + '）');
-  return akf.conditionText;
+  const spray = acts.find(a => a.name === '龙王-喷水');
+  const e = acts.find(a => a.name === '龙王-e');
+  const q = acts.find(a => a.name === '龙王-q');
+  // 原：count(31,...) + count(100,...) - count(30,...) → 换成重排后的新编号
+  for (const ref of ['count(' + e.index, 'count(' + q.index, 'count(' + spray.index]) {
+    if (!spray.conditionText.includes(ref)) throw new Error('引用未改写：' + spray.conditionText + '（应包含 ' + ref + '）');
+  }
+  if (/count\((31|100|30),/.test(spray.conditionText)) throw new Error('旧编号引用未改写：' + spray.conditionText);
+  return spray.conditionText;
 });
 
 check('模拟队伍过滤后的优先级条目', () => {
+  // 回到主样例《编辑测试（仅作示例）》，队伍里没有尼可，尼可的动作应被剔除
+  const sample = JSON.parse(fs.readFileSync(findSampleJson(), 'utf8'));
+  const res = g('analyzeImport')(sample);
+  if (res.fatal.length) throw new Error(res.fatal.join('；'));
+  g('applyImport')(res);
+  const plan = g('planRenumber')();
+  if (plan.error) throw new Error(plan.error);
+  g('applyRenumber')(plan);
   g('state.ui.team = ["芙宁娜","枫原万叶","纳西妲","茜特菈莉"]');
   const list = g('expandPriorities')(g('state').strategy.actions, g('state').ui.team);
   const names = uniqNames(list);
-  if (names.includes('尼可开盾')) throw new Error('队伍外的尼可动作不应出现');
+  if (names.includes('尼可-开盾')) throw new Error('队伍外的尼可动作不应出现');
   const sorted = list.map(x => x.priority);
   for (let i = 1; i < sorted.length; i++) if (sorted[i] < sorted[i - 1]) throw new Error('未按 priority 排序');
   return `${list.length} 个条目，涉及 ${names.length} 个动作`;
@@ -310,20 +361,23 @@ check('界面：角色搜索输入后重新渲染且不丢内容', () => {
   return 'ok';
 });
 
-check('界面：星级筛选隐藏未标注角色', () => {
+check('界面：星级直接显示 genshin-db 默认值；旧本地覆盖不再生效', () => {
   const listAll = g('filteredAvatars')().map(x => x.key);
   if (!listAll.includes('芙宁娜')) throw new Error('未筛选时应包含芙宁娜');
   g('state.rarity = {}');
   g('state.ui.filterRarity = "5"');
   const listNoRarity = g('filteredAvatars')().map(x => x.key);
-  if (listNoRarity.includes('芙宁娜')) throw new Error('未标注星级时按五星筛选不应出现芙宁娜');
-  g('state.rarity = { "芙宁娜": "5" }');
+  if (!listNoRarity.includes('芙宁娜')) throw new Error('默认五星（genshin-db）应出现在五星筛选');
+  if (listNoRarity.includes('凯亚')) throw new Error('默认四星凯亚不应出现在五星筛选');
+  g('state.rarity = { "芙宁娜": "4", "凯亚": "5" }');
   const listWithRarity = g('filteredAvatars')().map(x => x.key);
-  if (!listWithRarity.includes('芙宁娜')) throw new Error('标注五星后应出现');
+  if (!listWithRarity.includes('芙宁娜')) throw new Error('旧本地覆盖不应再影响默认星级（芙宁娜仍为五星）');
+  if (listWithRarity.includes('凯亚')) throw new Error('旧本地覆盖不应再影响默认星级（凯亚仍为四星）');
+  if (g('document').body.innerHTML.includes('星级校正')) throw new Error('角色列表不应再有“星级校正”按钮');
   g('state.ui.filterRarity = "all"');
   g('state.rarity = {}');
   g('renderActionsPanel()');
-  return `全部 ${listAll.length} 人 → 五星筛选 ${listNoRarity.length} 人 → 标注后 ${listWithRarity.length} 人`;
+  return `全部 ${listAll.length} 人 → 默认五星筛选 ${listNoRarity.length} 人 → 旧覆盖忽略后 ${listWithRarity.length} 人`;
 });
 
 /* 快捷插入指令：现在是在“快捷插入指令”这一项下面就地展开（不再弹窗） */
@@ -590,8 +644,12 @@ check('界面：隐式转换检查支持展开/收起', () => {
 });
 
 check('界面：导入示例策略走弹窗流程', () => {
-  const sample = fs.readFileSync(findSampleJson(), 'utf8');
-  g('doImportFromText')(sample, '公式化锄地（已修复）.json');
+  // 用旧编号样例（examples/龙王单人.json）验证「导入前检查 → 调整编号后导入」的弹窗流程；
+  // 再补一条 priority 尾数问题，让流程停在第二步的「修正后导入」询问上（本用例是同步的，
+  // 不 await 后续步骤；否则导入会在后面的异步用例里才落盘，造成额外的面板重建）。
+  const sample = JSON.parse(fs.readFileSync(findSampleJson('龙王单人.json'), 'utf8'));
+  sample.actions[0].morePriorities = [{ expression: 'low-hp', priority: 41005 }];
+  g('doImportFromText')(JSON.stringify(sample), '龙王单人.json');
   const title = $('modalTitle').innerHTML;
   if (!title.includes('导入前检查')) throw new Error('未弹出导入检查，实际：' + title);
   const body = $('modalBody').innerHTML;
@@ -2978,7 +3036,7 @@ check('本轮①b：写回一次之后，界面上就不该再有「与模型不
   return '第二次写回 0 次字段写入（含 3 条同角色动作的自动排除勾选框）';
 });
 
-check('本轮①b2：真实示例策略（28 条动作）下，写回也不该有任何「假差异」', () => {
+check('本轮①b2：真实示例策略（《编辑测试（仅作示例）》72 条动作）下，写回也不该有任何「假差异」', () => {
   dom.localStorage.clear();
   const sample = JSON.parse(fs.readFileSync(findSampleJson(), 'utf8'));
   const res = g('analyzeImport')(sample);
@@ -3204,6 +3262,2992 @@ check('本轮②：触发条件与命座要求在「导出 → 导入」后逐�
   if (JSON.stringify(g('buildJson')()) !== JSON.stringify(jsonBefore)) throw new Error('载入草稿后导出的 JSON 与原文件不一致');
   return `${cases.length} 组往返 + 草稿往返都逐字一致`;
 });
+
+/* ---------------- 动作轴预览 v0.5：Q34 / Q35 / Q36 / Q37 / Q38 ---------------- */
+
+// Q38 的免责声明文案：逐字断言，改文案必须改这里（历史设计文档 §6.1 / §9.4）
+const TL_DISCLAIMER_TEXT = '本时间轴仅供参考，所用模拟机制与游戏和 BGI 的实际机制存在较大差别，不能说明该战斗策略在 BGI 中实际运行的效果';
+// 测试前后的环境快照：这些用例会临时改队伍 / 设置；后面还有异步用例，跑完要还原
+const tlTestSaved = {
+  team: g('state').ui.team.slice(),
+  tab: g('state').ui.tab,
+  settings: JSON.parse(JSON.stringify(g('normalizeTlSettings')(g('state').ui.timeline))),
+  axes: g('state').ui.timeline._axes,
+  result: g('state').ui.timeline._result,
+  simKey: g('state').ui.timeline._simKey,
+};
+const tlOf = () => g('state').ui.timeline;
+/** 清掉时间轴页排的模拟 / 落盘定时器（测试里不真的跑模拟） */
+function tlClearTimers() {
+  clearTimeout(g('app')._tlSimTimer);
+  g('app')._tlSimTimer = null;
+  clearTimeout(g('app')._tlSaveTimer);
+  g('app')._tlSaveTimer = null;
+  tlOf()._computing = false;
+}
+/** 渲染时间轴页并返回 pane。tab 刻意保持不在 timeline：避免 renderTimelinePanel 自动排 300ms 模拟 */
+function tlRenderForTest(team) {
+  g('state').ui.tab = 'actions';
+  g('state').ui.team = (team || []).slice();
+  g('renderTimelinePanel')();
+  return dom.window.$('paneTimeline');
+}
+/** 还原这些用例改过的临时状态 */
+function tlRestoreTestState() {
+  const tl = tlOf();
+  for (const [k, v] of Object.entries(tlTestSaved.settings)) tl[k] = JSON.parse(JSON.stringify(v));
+  tl._axes = tlTestSaved.axes;
+  tl._result = tlTestSaved.result;
+  tl._simKey = tlTestSaved.simKey;
+  tl._simError = '';
+  tl._axesError = '';
+  tl._settingHint = '';
+  g('state').ui.team = tlTestSaved.team.slice();
+  g('state').ui.tab = tlTestSaved.tab;
+  tlClearTimers();
+}
+
+check('Q38：时间轴卡片底部有固定免责声明（不可收起、不在「提示与警告」折叠区里）', () => {
+  const pane = tlRenderForTest([]);
+  const html = pane.innerHTML;
+  if (!html.includes(TL_DISCLAIMER_TEXT)) throw new Error('缺少 Q38 免责声明逐字文案');
+  const dis = dom.window.$('tlDisclaimer');
+  if (!dis) throw new Error('缺少 #tlDisclaimer 元素');
+  if (dis.hidden) throw new Error('免责声明不应被隐藏（不可收起）');
+  if (dis.closest('#tlDiag') || dis.closest('#tlDiagList') || dis.closest('[data-act="tl-toggle-diag"]')) {
+    throw new Error('免责声明不应放在「提示与警告」折叠区 / 折叠按钮里');
+  }
+  // 不参与 tlSimKey：收起 / 展开提示区前后，模拟输入快照不变
+  const tl = tlOf();
+  const k0 = g('tlSimKey')();
+  tl.collapsed.diag = false;
+  const k1 = g('tlSimKey')();
+  tl.collapsed.diag = true;
+  g('tlRenderDiag')();
+  if (k0 !== k1) throw new Error('折叠状态不应参与 tlSimKey');
+  return '文案存在、不在折叠区、不参与 tlSimKey';
+});
+
+check('Q34：提示与警告默认收起；展开 / 收起只切换 DOM，不重新模拟、不写策略草稿', () => {
+  tlRenderForTest([]);
+  const tl0 = tlOf();
+  const savedDiag = tl0.collapsed.diag;
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    if (tl0.collapsed.diag !== true) throw new Error('collapsed.diag 默认应为 true（收起）');
+    // 注入一条诊断（不真的模拟），验证「默认收起 / 点开展开」的 DOM 表现
+    tl0._axes = { durationMs: 120000, rows: [], diagnostics: [{ level: 'warn', text: 'Q34 测试诊断：v1 简化' }] };
+    tl0._result = null;
+    g('tlRenderDiag')();
+    let box = dom.window.$('tlDiag');
+    if (!box.innerHTML.includes('▸ 提示与警告（1）')) throw new Error('默认收起时应显示「▸ 提示与警告（N）」：' + box.innerHTML.slice(0, 160));
+    let list = dom.window.$('tlDiagList');
+    if (!list || !list.hidden) throw new Error('诊断内容默认应收起（hidden）');
+    if (!dom.window.$('tlDisclaimer')) throw new Error('折叠区渲染后免责声明不应该消失');
+    // 记录“是否重算 / 是否写草稿”的关键状态，再点开
+    const beforeDraft = dom.localStorage.getItem(g('LS_DRAFT'));
+    const beforeJson = g('JSON.stringify(buildJson())');
+    const beforeSimKey = tl0._simKey;
+    const beforeSimTimer = g('app')._tlSimTimer;
+    const beforeSaveTimer = g('app')._saveTimer;
+    clickAct('tl-toggle-diag');
+    const tl1 = tlOf();
+    if (tl1.collapsed.diag !== false) throw new Error('点开后 collapsed.diag 应为 false');
+    box = dom.window.$('tlDiag');
+    if (!box.innerHTML.includes('▾ 提示与警告（1）')) throw new Error('展开后按钮应显示「▾ 提示与警告（N）」');
+    list = dom.window.$('tlDiagList');
+    if (!list || list.hidden) throw new Error('展开后诊断内容应可见');
+    if (tl1._simKey !== beforeSimKey) throw new Error('展开 / 收起不应改变 _simKey（会触发重新模拟）');
+    if (g('app')._tlSimTimer !== beforeSimTimer) throw new Error('展开 / 收起不应排模拟定时器');
+    if (g('app')._saveTimer !== beforeSaveTimer) throw new Error('展开 / 收起不应排策略自动保存');
+    if (g('JSON.stringify(buildJson())') !== beforeJson) throw new Error('展开 / 收起不应改动策略模型');
+    if (dom.localStorage.getItem(g('LS_DRAFT')) !== beforeDraft) throw new Error('展开 / 收起不应写策略草稿');
+    // 再点一次收起
+    clickAct('tl-toggle-diag');
+    if (tlOf().collapsed.diag !== true) throw new Error('再次点击应收起');
+    return '默认收起；展开 / 收起均不重算、不写草稿';
+  } finally {
+    const tl = tlOf();
+    tl._axes = savedAxes;
+    tl._result = savedResult;
+    tl.collapsed.diag = savedDiag;
+    tlClearTimers();
+    g('tlRenderDiag')();
+  }
+});
+
+check('Q35：旅行者性别 / 元素仅在队伍含旅行者或奇偶时出现，隐藏时保留已存值', () => {
+  const tl0 = tlOf();
+  const savedGender = tl0.travelerGender;
+  const savedEl = tl0.travelerElement;
+  // 预置一组“非默认”的值：隐藏时不能被清掉
+  tl0.travelerGender = '空';
+  tl0.travelerElement = 5;
+  const hasField = (html, f) => html.includes(`data-kind="tl" data-field="${f}"`);
+  const htmlOf = (team) => tlRenderForTest(team).innerHTML;
+  try {
+    const cases = [
+      ['旅行者', ['旅行者', '芙宁娜', '枫原万叶', '钟离']],
+      ['奇偶·男性', ['奇偶·男性', '芙宁娜', '枫原万叶', '钟离']],
+      ['奇偶·女性', ['奇偶·女性', '芙宁娜', '枫原万叶', '钟离']],
+    ];
+    for (const [label, team] of cases) {
+      const html = htmlOf(team);
+      if (!html.includes('旅行者性别') || !hasField(html, 'travelerGender')) throw new Error(`队伍含「${label}」时应显示旅行者性别`);
+      if (!html.includes('旅行者元素') || !hasField(html, 'travelerElement')) throw new Error(`队伍含「${label}」时应显示旅行者元素`);
+    }
+    const plain = htmlOf(['芙宁娜', '枫原万叶', '钟离', '纳西妲']);
+    if (plain.includes('data-field="travelerGender"') || plain.includes('data-field="travelerElement"')) {
+      throw new Error('队伍不含旅行者 / 奇偶时不应渲染旅行者性别 / 元素字段');
+    }
+    const tl1 = tlOf();
+    if (tl1.travelerGender !== '空' || tl1.travelerElement !== 5) throw new Error('隐藏旅行者字段时不应清掉已存储的值');
+    return '条件显示 / 隐藏均正确，隐藏时保留已存值';
+  } finally {
+    const tl = tlOf();
+    tl.travelerGender = savedGender;
+    tl.travelerElement = savedEl;
+    tlRenderForTest([]);
+  }
+});
+
+check('v0.31：低血阈值 / 角色默认血量已锁死为内置默认；调试按钮隐藏但 DOM / handler / 弹窗保留，控件只读', () => {
+  const saved = JSON.parse(JSON.stringify(g('normalizeTlSettings')(tlOf())));
+  try {
+    // 旧 LS_TIMELINE 里存过改过的调试值 → 归一化后强制回内置默认；主设置旧值保留
+    const loaded = g('normalizeTlSettings')({
+      lowHpThreshold: 33, charHp: 123456, fastCheck: false, damageNumberMode: 'ocr',
+      checkPaimonMs: 999, checkDelayTimes: { '白术': 900 }, rotateFind: false,
+      ocr: { min: 50, avg: 65, max: 80 }, ping: { min: 120, avg: 130, max: 140 },
+    });
+    if (loaded.lowHpThreshold !== 30 || loaded.charHp !== 20000) throw new Error('旧存档的 lowHpThreshold / charHp 应强制回内置默认 30 / 20000');
+    if (loaded.fastCheck !== true || loaded.damageNumberMode !== 'color' || loaded.rotateFind !== true) throw new Error('旧存档的检测 / 索敌字段应强制回内置默认');
+    if (loaded.checkPaimonMs !== 200 || !loaded.checkDelayTimes || loaded.checkDelayTimes['钟离'] !== 1400) throw new Error('旧存档的派蒙延时 / 角色覆盖延时应强制回内置默认');
+    if (JSON.stringify(loaded.ocr) !== '{"min":50,"avg":65,"max":80}') throw new Error('旧存档已有的 OCR 旧值不应被新默认覆盖');
+    if (loaded.ping.min !== 120) throw new Error('旧存档已有的 ping 不应被覆盖');
+    const pane = tlRenderForTest([]);
+    const html = pane.innerHTML;
+    if (html.includes('data-field="lowHpThreshold"') || html.includes('data-field="charHp"')) {
+      throw new Error('主设置区不应出现低血阈值 / 角色默认血量字段');
+    }
+    if (html.includes('低血阈值') || html.includes('角色默认血量')) throw new Error('主设置区不应再出现调试项的文案');
+    // 调试按钮：DOM 保留但 hidden；新按钮可见
+    const dbgBtn = pane.querySelector('[data-act="tl-debug-settings"]');
+    if (!dbgBtn) throw new Error('DOM 中应保留「调试用选项…」按钮（hidden，未来可恢复）');
+    if (!dbgBtn.hasAttribute('hidden')) throw new Error('「调试用选项…」按钮应为 hidden（当前不显示入口）');
+    if (dbgBtn.textContent.trim() !== '调试用选项…') throw new Error('隐藏按钮文字被改动了：' + dbgBtn.textContent);
+    // 打开保留的弹窗（handler / openModal 仍在）：复用 #modal 与 ui_common 的 openModal
+    clickAct('tl-debug-settings');
+    if (!g('isModalOpen')()) throw new Error('保留的 tl-debug-settings 处理器应仍能打开 #modal 弹窗');
+    const bodyEl = dom.window.$('modalBody');
+    const body = bodyEl.innerHTML;
+    if (!body.includes('data-kind="tl" data-field="lowHpThreshold"')) throw new Error('调试弹窗里缺少低血阈值字段');
+    if (!body.includes('data-kind="tl" data-field="charHp"')) throw new Error('调试弹窗里缺少角色默认血量字段');
+    if (!/已锁定，不可修改/.test(body)) throw new Error('隐藏弹窗正文应说明当前已锁定 / 不可修改');
+    const sel = bodyEl.querySelector('[data-kind="tl"][data-field="lowHpThreshold"]');
+    const hp = bodyEl.querySelector('[data-kind="tl"][data-field="charHp"]');
+    if (!sel.hasAttribute('disabled') || !hp.hasAttribute('disabled')) throw new Error('锁定状态下调试弹窗控件应为 disabled');
+    // 即使绕过 disabled 直接派发事件 / 直接调写回函数：归一化仍强制回内置默认，不写策略草稿
+    const beforeDraft = dom.localStorage.getItem(g('LS_DRAFT'));
+    const beforeJson = g('JSON.stringify(buildJson())');
+    const beforeSaveTimer = g('app')._saveTimer;
+    sel.value = '33'; sel.dispatch('change');
+    hp.value = '123456'; hp.dispatch('input');
+    g('tlApplyFieldChange')('lowHpThreshold', 33);
+    g('tlApplyFieldChange')('charHp', 123456);
+    g('tlApplyFieldChange')('fastCheck', 'false');
+    if (tlOf().lowHpThreshold !== 30 || tlOf().charHp !== 20000) throw new Error('直接改低血阈值 / 角色血量后应被锁回内置默认 30 / 20000');
+    if (tlOf().fastCheck !== true) throw new Error('直接改 fastCheck 后应被锁回内置默认 true');
+    if (g('app')._saveTimer !== beforeSaveTimer) throw new Error('改调试项不应排策略自动保存');
+    if (g('JSON.stringify(buildJson())') !== beforeJson) throw new Error('改调试项不应改动策略模型');
+    if (dom.localStorage.getItem(g('LS_DRAFT')) !== beforeDraft) throw new Error('改调试项不应写策略草稿');
+    // 手动改内存字段后再归一化（模拟重新加载）：仍回内置默认
+    tlOf().lowHpThreshold = 33; tlOf().charHp = 123456; tlOf().damageNumberMode = 'ocr'; tlOf().checkDelayTimes = {};
+    g('tlNormalizeInPlace')();
+    if (tlOf().lowHpThreshold !== 30 || tlOf().charHp !== 20000 || tlOf().damageNumberMode !== 'color'
+      || JSON.stringify(tlOf().checkDelayTimes) !== '{"钟离":1400}') throw new Error('重新归一化后调试字段应回内置默认');
+    // 手动落一次 LS_TIMELINE：确认写出的仍是内置默认值
+    g('saveTlSettings')(tlOf());
+    const savedLs = JSON.parse(dom.localStorage.getItem(g('LS_TIMELINE')) || 'null');
+    if (!savedLs || savedLs.lowHpThreshold !== 30 || savedLs.charHp !== 20000 || savedLs.fastCheck !== true) {
+      throw new Error('LS_TIMELINE 里落盘的调试字段应为内置默认值');
+    }
+    return '主设置区无调试项；按钮 hidden 但 DOM/handler/弹窗保留；弹窗控件 disabled；旧值与直接篡改均锁回内置默认且不写策略草稿';
+  } finally {
+    g('closeModal')(null);
+    const tl = tlOf();
+    for (const [k, v] of Object.entries(saved)) tl[k] = JSON.parse(JSON.stringify(v));
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+/* v0.19 检测 / 索敌调试项（Q35 弹窗约定：只放「调试用选项…」，主设置区不出现）
+ * v0.43：blockCheckBeforeBattleSeconds 已从调试锁解出 → 移出此表，改为主设置卡「战斗结束检测」分组的用户可编辑字段（见下方 TL_V043_USER_FIELDS） */
+const TL_V043_USER_FIELDS = ['blockCheckBeforeBattleSeconds'];
+const TL_V019_DEBUG_FIELDS = [
+  'fightFinishDetect', 'fastCheck', 'fastCheckParams', 'checkAfterSwitchAvatar', 'skipFightEndCheckWhenEnemyVisible',
+  'checkPaimonEnabled', 'checkPaimonMs', 'rotateFind', 'rotaryFactor',
+  'checkBeforeBurst', 'isFirstCheck', 'checkDelayMs', 'checkDelayTimes', 'checkDetectMs',
+  'combatTargeting', 'lockLostWaitMs', 'damageNumberMode', 'targetingIntervalMs',
+];
+/** v0.19 起不再单独显示的旧控件（CheckTime / CheckNames 保留在模型里、由 fastCheckParams 覆盖） */
+const TL_V019_REMOVED_UI_FIELDS = ['checkTimeMs', 'checkNames', 'checkZhongliDelayMs'];
+
+check('v0.31：隐藏的调试弹窗（DOM/handler 保留）按 BGI 分组包含全部控件、默认值显示正确、全部禁用不可编辑；旧值 / 直接改值均锁回默认', () => {
+  const saved = JSON.parse(JSON.stringify(g('normalizeTlSettings')(tlOf())));
+  try {
+    Object.assign(tlOf(), g('tlDefaultSettings')());
+    g('tlNormalizeInPlace')();
+    const pane = tlRenderForTest([]);
+    const html = pane.innerHTML;
+    for (const f of [...TL_V019_DEBUG_FIELDS, ...TL_V019_REMOVED_UI_FIELDS]) {
+      if (html.includes(`data-field="${f}"`)) throw new Error('主设置区不应出现调试项字段：' + f);
+    }
+    // v0.43：blockCheckBeforeBattleSeconds 是用户可见可编辑的主设置（不再藏在调试弹窗）：主设置卡有、启用、默认显示 1
+    for (const f of TL_V043_USER_FIELDS) {
+      const el = pane.querySelector(`[data-kind="tl"][data-field="${f}"]`);
+      if (!el) throw new Error('v0.43：主设置区应出现已解锁的字段：' + f);
+      if (el.hasAttribute('disabled') || el.readOnly === true) throw new Error('v0.43：主设置字段必须可编辑（不能 disabled/readonly）：' + f);
+      if (String(el.value) !== '1') throw new Error('v0.43：主设置字段默认显示应为 1：' + f + ' 实际 ' + el.value);
+    }
+    const dbgBtn = pane.querySelector('[data-act="tl-debug-settings"]');
+    if (!dbgBtn || !dbgBtn.hasAttribute('hidden')) throw new Error('「调试用选项…」按钮应保留在 DOM 且 hidden');
+    clickAct('tl-debug-settings');
+    if (!g('isModalOpen')()) throw new Error('保留的「调试用选项」处理器应仍能打开 #modal 弹窗');
+    const bodyEl = dom.window.$('modalBody');
+    const body = bodyEl.innerHTML;
+    if (!body.includes('战斗结束检测相关设置') || !body.includes('战斗中视觉识别配置')) {
+      throw new Error('调试弹窗缺少「战斗结束检测相关设置 / 战斗中视觉识别配置」两个分组标题');
+    }
+    if (!/采用本编辑器内置的默认战斗设置/.test(body) || !/已锁定，不可修改/.test(body)) {
+      throw new Error('调试弹窗正文应说明采用内置默认值且当前已锁定不可修改');
+    }
+    if (/改动会重新模拟/.test(body)) throw new Error('锁定状态下调试弹窗不应再提示“改动会重新模拟”');
+    const q = (f) => bodyEl.querySelector(`[data-kind="tl"][data-field="${f}"]`);
+    for (const f of [...TL_V019_DEBUG_FIELDS, 'lowHpThreshold', 'charHp']) {
+      if (!body.includes(`data-kind="tl" data-field="${f}"`)) throw new Error('调试弹窗里缺少字段：' + f);
+      const el = q(f);
+      if (!el) throw new Error('调试弹窗里找不到控件：' + f);
+      if (!el.hasAttribute('disabled')) throw new Error('锁定状态下调试弹窗控件应为 disabled：' + f);
+    }
+    for (const f of TL_V019_REMOVED_UI_FIELDS) {
+      if (body.includes(`data-field="${f}"`)) throw new Error('旧控件不应再单独显示：' + f);
+    }
+    for (const f of TL_V043_USER_FIELDS) {
+      if (body.includes(`data-field="${f}"`)) throw new Error('v0.43：已解锁为主设置的字段不应再出现在隐藏调试弹窗：' + f);
+    }
+    const val = (f) => String(q(f).value);
+    const expectVal = (f, want) => {
+      if (val(f) !== String(want)) throw new Error(`调试弹窗默认值不对：${f} 应为 ${JSON.stringify(want)}，实际 ${JSON.stringify(val(f))}`);
+    };
+    for (const f of ['fightFinishDetect', 'fastCheck', 'checkAfterSwitchAvatar', 'checkPaimonEnabled', 'rotateFind', 'combatTargeting', 'isFirstCheck']) expectVal(f, 'true');
+    for (const f of ['skipFightEndCheckWhenEnemyVisible', 'checkBeforeBurst']) expectVal(f, 'false');
+    expectVal('fastCheckParams', '0.4');
+    expectVal('rotaryFactor', '12');
+    expectVal('damageNumberMode', 'color');
+    expectVal('targetingIntervalMs', '50');
+    expectVal('checkDelayTimes', '钟离,1.4;');
+    expectVal('lowHpThreshold', '30');
+    expectVal('charHp', '20000');
+    // 模型毫秒 → UI 秒（0.4 / 0.2 / 0.4 / 0.5）
+    expectVal('checkDelayMs', '0.4');
+    expectVal('checkPaimonMs', '0.2');
+    expectVal('checkDetectMs', '0.4');
+    expectVal('lockLostWaitMs', '0.5');
+    // 旧 LS 里篡改过调试字段：重新加载 / 归一化后全部回内置默认
+    const tampered = g('normalizeTlSettings')({
+      lowHpThreshold: 33, charHp: 123456, fastCheck: false, checkAfterSwitchAvatar: false,
+      blockCheckBeforeBattleSeconds: 2.5, rotaryFactor: 13, targetingIntervalMs: 200,
+      checkPaimonMs: 330, checkDelayMs: 1250, checkDetectMs: 50, lockLostWaitMs: 2500,
+      damageNumberMode: 'ocr', rotateFind: false, skipFightEndCheckWhenEnemyVisible: true,
+      fastCheckParams: '0.25;钟离', checkDelayTimes: { '钟离': 1400, '白术': 400 },
+    });
+    for (const [k, v] of Object.entries({
+      lowHpThreshold: 30, charHp: 20000, fastCheck: true, checkAfterSwitchAvatar: true,
+      blockCheckBeforeBattleSeconds: 2.5, // v0.43：已解锁为用户设置 → 旧存档里的用户值 2.5 真实保留（不再锁回 1）
+      rotaryFactor: 12, targetingIntervalMs: 50,
+      checkPaimonMs: 200, checkDelayMs: 400, checkDetectMs: 400, lockLostWaitMs: 500,
+      damageNumberMode: 'color', rotateFind: true, skipFightEndCheckWhenEnemyVisible: false,
+      fastCheckParams: '0.4', checkTimeMs: 400,
+    })) {
+      if (tampered[k] !== v) throw new Error('旧存档里的调试字段 ' + k + ' 应强制锁回内置默认 ' + JSON.stringify(v) + '，实际 ' + JSON.stringify(tampered[k]));
+    }
+    if (JSON.stringify(tampered.checkDelayTimes) !== '{"钟离":1400}') throw new Error('旧存档 checkDelayTimes 应强制锁回 {钟离:1400}');
+    if (JSON.stringify(tampered.checkNames) !== '[]') throw new Error('旧存档 checkNames 应强制锁回空数组');
+    // 直接派发事件 / 直接调写回函数：归一化仍强制回默认；不写策略草稿、不改策略
+    const beforeDraft = dom.localStorage.getItem(g('LS_DRAFT'));
+    const beforeJson = g('JSON.stringify(buildJson())');
+    const beforeSaveTimer = g('app')._saveTimer;
+    for (const [f, v, ev] of [['fastCheck', 'false', 'change'], ['rotaryFactor', '99', 'input'], ['damageNumberMode', 'ocr', 'change'], ['fastCheckParams', '0.25;钟离', 'input']]) {
+      const el = q(f);
+      el.value = String(v);
+      el.dispatch(ev);
+      g('tlApplyFieldChange')(f, v);
+    }
+    // v0.43：blockCheckBeforeBattleSeconds 在主设置卡可编辑 → 事件派发/写回真实生效：2.5 保留；超范围 99 按 0–10 钳到 10；最终设回 2.5 供后面 LS 检查
+    {
+      const mainBlk = pane.querySelector('[data-kind="tl"][data-field="blockCheckBeforeBattleSeconds"]');
+      if (!mainBlk) throw new Error('v0.43：主设置区找不到可编辑的 blockCheckBeforeBattleSeconds 控件');
+      mainBlk.value = '2.5'; mainBlk.dispatch('input');
+      g('tlApplyFieldChange')('blockCheckBeforeBattleSeconds', 2.5);
+      if (tlOf().blockCheckBeforeBattleSeconds !== 2.5) throw new Error('v0.43：主设置 block=2.5 写回应真实生效，实际 ' + JSON.stringify(tlOf().blockCheckBeforeBattleSeconds));
+      mainBlk.value = '99'; mainBlk.dispatch('input');
+      g('tlApplyFieldChange')('blockCheckBeforeBattleSeconds', 99);
+      if (tlOf().blockCheckBeforeBattleSeconds !== 10) throw new Error('v0.43：主设置 block=99 应钳到 10，实际 ' + JSON.stringify(tlOf().blockCheckBeforeBattleSeconds));
+      mainBlk.value = '2.5'; mainBlk.dispatch('input');
+      g('tlApplyFieldChange')('blockCheckBeforeBattleSeconds', 2.5);
+      if (tlOf().blockCheckBeforeBattleSeconds !== 2.5) throw new Error('v0.43：主设置 block 设回 2.5 失败，实际 ' + JSON.stringify(tlOf().blockCheckBeforeBattleSeconds));
+    }
+    for (const [k, v] of Object.entries({ fastCheck: true, rotaryFactor: 12, damageNumberMode: 'color', fastCheckParams: '0.4', checkTimeMs: 400, blockCheckBeforeBattleSeconds: 2.5 })) {
+      if (tlOf()[k] !== v) throw new Error('改调试项后 ' + k + ' 应为 ' + JSON.stringify(v) + '（锁定项回内置默认；v0.43 解锁的 block 保留用户值），实际 ' + JSON.stringify(tlOf()[k]));
+    }
+    if (g('app')._saveTimer !== beforeSaveTimer) throw new Error('改调试项不应排策略自动保存');
+    if (g('JSON.stringify(buildJson())') !== beforeJson) throw new Error('改调试项不应改动策略模型');
+    if (dom.localStorage.getItem(g('LS_DRAFT')) !== beforeDraft) throw new Error('改调试项不应写策略草稿');
+    // 手动落 LS_TIMELINE：写出的仍是默认值（不是被拒绝的输入）
+    g('saveTlSettings')(tlOf());
+    const savedLs = JSON.parse(dom.localStorage.getItem(g('LS_TIMELINE')) || 'null');
+    if (!savedLs) throw new Error('调试项没有写进 LS_TIMELINE');
+    for (const [k, v] of Object.entries({ lowHpThreshold: 30, charHp: 20000, fastCheck: true, blockCheckBeforeBattleSeconds: 2.5, rotaryFactor: 12, damageNumberMode: 'color', fastCheckParams: '0.4' })) {
+      if (JSON.stringify(savedLs[k]) !== JSON.stringify(v)) throw new Error('LS_TIMELINE 里的 ' + k + ' 应为 ' + JSON.stringify(v) + '（锁定项=内置默认；v0.43 解锁的 block=用户值 2.5），实际：' + JSON.stringify(savedLs[k]));
+    }
+    if (savedLs._result || savedLs._axes || savedLs._computing || savedLs._simKey) throw new Error('LS_TIMELINE 不应保存模拟结果 / 内存字段');
+    // 弹窗再次渲染仍显示内置默认值（不出现 [object Object]）
+    const again = g('tlDebugSettingsBodyHtml')();
+    for (const s of [
+      'data-field="checkDelayMs" value="0.4"',
+      'data-field="checkPaimonMs" value="0.2"',
+      'data-field="checkDetectMs" value="0.4"',
+      'data-field="lockLostWaitMs" value="0.5"',
+      'data-field="checkDelayTimes" value="钟离,1.4;"',
+      'data-field="fastCheckParams" value="0.4"',
+    ]) {
+      if (!again.includes(s)) throw new Error('调试弹窗渲染秒 / 文本字段不对，缺少：' + s);
+    }
+    if (again.includes('[object Object]')) throw new Error('调试弹窗把对象 / 数组渲染成了 [object Object]');
+    if (!/<option value="true" selected>是<\/option>/.test(again)) throw new Error('fastCheck 默认 true 时「是」没有被选中');
+    if (!/<option value="color" selected>颜色识别<\/option>/.test(again)) throw new Error('伤害数字识别模式默认 color 时没有选中「颜色识别」');
+    if (again.includes('data-field="blockCheckBeforeBattleSeconds"')) throw new Error('v0.43：blockCheckBeforeBattleSeconds 已移出隐藏调试弹窗渲染');
+    return '弹窗含其余 18 个检测 / 视觉识别字段 + 低血阈值 / 角色血量；默认值显示正确；全部 disabled；旧存档与直接改值均锁回内置默认且不写策略草稿；block 秒数在主设置卡可编辑（2.5 真实生效、99 钳到 10、入 LS）';
+  } finally {
+    g('closeModal')(null);
+    const tl = tlOf();
+    for (const [k, v] of Object.entries(saved)) tl[k] = JSON.parse(JSON.stringify(v));
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+check('v0.31 设置归一化：新默认 28/30/35、4/5/6；调试字段锁定（旧存档 / 篡改回内置默认）；旧 OCR 值保留；内部解锁通道保留旧语义', () => {
+  const norm = (raw) => g('normalizeTlSettings')(raw);
+  const normU = (raw) => g('normalizeTlSettings')(raw, { allowDebugOverrides: true });
+  const d = norm({});
+  const TL_DEFAULTS = {
+    fightFinishDetect: true, fastCheck: true, fastCheckParams: '0.4', checkTimeMs: 400,
+    checkAfterSwitchAvatar: true, skipFightEndCheckWhenEnemyVisible: false,
+    blockCheckBeforeBattleSeconds: 1, checkPaimonEnabled: true, checkPaimonMs: 200,
+    rotateFind: true, rotaryFactor: 12, checkBeforeBurst: false, isFirstCheck: true,
+    checkDelayMs: 400, checkDetectMs: 400, combatTargeting: true,
+    lockLostWaitMs: 500, targetingIntervalMs: 50, damageNumberMode: 'color',
+    // v0.31 发布默认
+    ocr: { min: 28, avg: 30, max: 35 }, ancient: { min: 4, avg: 5, max: 6 },
+    lowHpThreshold: 30, charHp: 20000,
+  };
+  for (const [k, v] of Object.entries(TL_DEFAULTS)) {
+    if (JSON.stringify(d[k]) !== JSON.stringify(v)) throw new Error(`默认值不对：${k} 应为 ${JSON.stringify(v)}，实际 ${JSON.stringify(d[k])}`);
+  }
+  if (JSON.stringify(d.checkDelayTimes) !== '{"钟离":1400}') throw new Error('checkDelayTimes 默认应为 {钟离:1400}，实际 ' + JSON.stringify(d.checkDelayTimes));
+  if (!Array.isArray(d.checkNames) || d.checkNames.length) throw new Error('checkNames 默认应为空数组');
+  if (Object.prototype.hasOwnProperty.call(d, 'checkZhongliDelayMs')) throw new Error('旧字段 checkZhongliDelayMs 不应再出现在归一化结果里');
+  // 旧存档已有 OCR / ancient 旧值：保留（缺字段才补新默认）
+  const oldRange = norm({ ocr: { min: 50, avg: 65, max: 80 }, ancient: { min: 50, avg: 55, max: 60 } });
+  if (JSON.stringify(oldRange.ocr) !== '{"min":50,"avg":65,"max":80}' || JSON.stringify(oldRange.ancient) !== '{"min":50,"avg":55,"max":60}') {
+    throw new Error('旧存档已有 OCR / ancient 旧值不应被新默认覆盖：' + JSON.stringify({ ocr: oldRange.ocr, ancient: oldRange.ancient }));
+  }
+  if (JSON.stringify(norm({ ocr: {}, ancient: {} }).ocr) !== '{"min":28,"avg":30,"max":35}' || JSON.stringify(norm({ ocr: {}, ancient: {} }).ancient) !== '{"min":4,"avg":5,"max":6}') {
+    throw new Error('旧存档 OCR / ancient 缺子字段时应补新默认 28/30/35、4/5/6');
+  }
+  // v0.31 调试字段锁定：旧 LS 里改过的全部调试字段 → 归一化后强制回内置默认；主设置 / 视图旧值保留
+  const TAMPER = {
+    lowHpThreshold: 33, charHp: 123456, fastCheck: false, rotateFind: false,
+    checkAfterSwitchAvatar: false, skipFightEndCheckWhenEnemyVisible: true,
+    blockCheckBeforeBattleSeconds: 2.5, checkPaimonEnabled: false, checkPaimonMs: 330,
+    rotaryFactor: 13, checkBeforeBurst: true, isFirstCheck: false,
+    checkDelayMs: 1250, checkDetectMs: 50, lockLostWaitMs: 2500, targetingIntervalMs: 200,
+    damageNumberMode: 'ocr', combatTargeting: false, fightFinishDetect: false,
+    fastCheckParams: '0.25;钟离', checkDelayTimes: { '钟离': 1400, '白术': 400 },
+    ocr: { min: 50, avg: 65, max: 80 }, ancient: { min: 50, avg: 55, max: 60 },
+    ping: { min: 120, avg: 130, max: 140 }, durationSec: 30, seed: 'x',
+  };
+  const locked = norm(TAMPER);
+  const TL_LOCKED = Object.assign({}, TL_DEFAULTS);
+  delete TL_LOCKED.ocr;
+  delete TL_LOCKED.ancient;
+  delete TL_LOCKED.blockCheckBeforeBattleSeconds; // v0.43：blockCheckBeforeBattleSeconds 已从调试锁解出，成为用户可视可编辑设置（0–10s，默认 1）
+  for (const [k, v] of Object.entries(TL_LOCKED)) {
+    if (JSON.stringify(locked[k]) !== JSON.stringify(v)) throw new Error(`旧存档调试字段 ${k} 应强制锁回内置默认 ${JSON.stringify(v)}，实际 ${JSON.stringify(locked[k])}`);
+  }
+  // v0.43：解锁的 blockCheckBeforeBattleSeconds 在旧存档里真实保留用户值（默认路径，无内部标记）；并受 0–10 钳制
+  if (locked.blockCheckBeforeBattleSeconds !== 2.5) throw new Error('v0.43：blockCheckBeforeBattleSeconds 已解锁为用户设置：旧存档里的用户值 2.5 应保留，实际 ' + JSON.stringify(locked.blockCheckBeforeBattleSeconds));
+  for (const [inp, want] of [[0, 0], [0.5, 0.5], [1, 1], [2.5, 2.5], [10, 10], [99, 10], [-1, 0], [10.01, 10]]) {
+    const got = norm({ blockCheckBeforeBattleSeconds: inp }).blockCheckBeforeBattleSeconds;
+    if (got !== want) throw new Error(`v0.43：默认路径 blockCheckBeforeBattleSeconds=${inp} 应归一化为 ${want}，实际 ${JSON.stringify(got)}`);
+  }
+  if (norm({ blockCheckBeforeBattleSeconds: 10, fastCheck: false, rotateFind: false }).fastCheck !== true || norm({ blockCheckBeforeBattleSeconds: 10, fastCheck: false }).rotateFind !== true) {
+    throw new Error('v0.43：解锁只针对 blockCheckBeforeBattleSeconds，其它调试字段仍应锁回默认');
+  }
+  if (JSON.stringify(locked.checkDelayTimes) !== '{"钟离":1400}' || JSON.stringify(locked.checkNames) !== '[]') throw new Error('旧存档 checkDelayTimes / checkNames 应锁回内置默认');
+  if (locked._allowDebugOverrides !== undefined) throw new Error('锁定路径不应带内部解锁标记');
+  if (JSON.stringify(locked.ocr) !== '{"min":50,"avg":65,"max":80}' || locked.ping.min !== 120 || locked.durationSec !== 30 || locked.seed !== 'x') {
+    throw new Error('锁定只应作用于调试字段，不应改主设置 / 视图字段的旧值');
+  }
+  // 原始对象伪造 _allowDebugOverrides 不能绕过锁定
+  const injected = norm(Object.assign({}, TAMPER, { _allowDebugOverrides: true }));
+  if (injected.fastCheck !== true || injected.damageNumberMode !== 'color' || injected._allowDebugOverrides !== undefined) {
+    throw new Error('旧 LS 伪造 _allowDebugOverrides 不应绕过锁定');
+  }
+  // 旧本地存档缺字段补新默认；调试字段即使缺 / 被改也回内置默认
+  const legacy = norm({ fastCheck: false, rotateFind: false, checkDelayTimes: {}, ping: { min: 120, avg: 130, max: 140 } });
+  if (legacy.fastCheck !== true || legacy.rotateFind !== true) throw new Error('旧存档里的调试布尔值应强制锁回内置默认 true');
+  if (JSON.stringify(legacy.checkDelayTimes) !== '{"钟离":1400}') throw new Error('旧存档显式空 checkDelayTimes 应强制锁回默认 {钟离:1400}');
+  if (legacy.ping.min !== 120) throw new Error('旧存档已有主设置 ping 不应被覆盖');
+  if (legacy.checkPaimonMs !== 200 || legacy.lockLostWaitMs !== 500 || legacy.targetingIntervalMs !== 50) {
+    throw new Error('旧存档缺字段时应补新默认值');
+  }
+  if (JSON.stringify(legacy.ocr) !== '{"min":28,"avg":30,"max":35}' || JSON.stringify(legacy.ancient) !== '{"min":4,"avg":5,"max":6}') {
+    throw new Error('旧存档缺 OCR / ancient 字段时应补 v0.31 新默认');
+  }
+  // 内部解锁通道（仅测试）：被锁定字段原有归一化语义全部保留
+  if (normU({ fastCheckParams: '0.25' }).checkTimeMs !== 250) throw new Error('解锁通道：fastCheckParams=0.25 应覆盖 checkTimeMs 为 250');
+  if (normU({ fastCheckParams: '', checkTimeMs: 250 }).checkTimeMs !== 250) throw new Error('解锁通道：fastCheckParams 没有数字时应使用 checkTimeMs');
+  if (normU({ fastCheckParams: 'x'.repeat(1200) }).fastCheckParams.length !== 1000) throw new Error('解锁通道：fastCheckParams 应截断到 1000');
+  const n = normU({
+    blockCheckBeforeBattleSeconds: 99, rotaryFactor: 99, lockLostWaitMs: -1, targetingIntervalMs: 5,
+    damageNumberMode: 'nope', fastCheck: 0, rotateFind: true, skipFightEndCheckWhenEnemyVisible: true,
+    fastCheckParams: '2;钟离',
+    checkDelayTimes: { 钟离: '1400.6', 白术: -5, 坏: 'abc' },
+    checkZhongliDelayMs: 999, _result: { huge: true }, _computing: true,
+  });
+  for (const [k, v] of Object.entries({
+    blockCheckBeforeBattleSeconds: 10, rotaryFactor: 13, lockLostWaitMs: 0, targetingIntervalMs: 10,
+    damageNumberMode: 'color', fastCheck: false, skipFightEndCheckWhenEnemyVisible: false,
+  })) {
+    if (n[k] !== v) throw new Error(`解锁通道 clamp / 枚举 / 互斥不对：${k} 应为 ${v}，实际 ${n[k]}`);
+  }
+  if (n.checkTimeMs !== 2000) throw new Error('解锁通道：fastCheckParams=2 应覆盖 checkTimeMs 为 2000，实际 ' + n.checkTimeMs);
+  if (JSON.stringify(n.checkNames) !== '["钟离"]') throw new Error('解锁通道：fastCheckParams 人名应成为 checkNames：' + JSON.stringify(n.checkNames));
+  if (n.checkZhongliDelayMs !== undefined) throw new Error('旧字段 checkZhongliDelayMs 应被丢弃');
+  if (n._result !== undefined || n._computing !== undefined) throw new Error('_ 开头的内存字段（除解锁标记）应被丢弃');
+  if (JSON.stringify(n.checkDelayTimes) !== '{"钟离":1401,"白术":0}') {
+    throw new Error('解锁通道：checkDelayTimes 对象应按毫秒取整 / 非负 / 丢弃非法项：' + JSON.stringify(n.checkDelayTimes));
+  }
+  const fromText = normU({ checkDelayTimes: '钟离,1.4;白术,0.4' });
+  if (JSON.stringify(fromText.checkDelayTimes) !== '{"钟离":1400,"白术":400}') {
+    throw new Error('解锁通道：checkDelayTimes 秒文本应 ×1000 转毫秒：' + JSON.stringify(fromText.checkDelayTimes));
+  }
+  if (normU({ rotateFind: false, skipFightEndCheckWhenEnemyVisible: true }).skipFightEndCheckWhenEnemyVisible !== true) {
+    throw new Error('解锁通道：未开启旋转寻敌时「敌人可见跳过」应保留 true');
+  }
+  if (normU({ combatTargeting: null }).combatTargeting !== true) throw new Error('解锁通道：combatTargeting=null 应回退默认 true');
+  if (normU({ combatTargeting: false }).combatTargeting !== false) throw new Error('解锁通道：combatTargeting=false 应保留 false');
+  return '新默认 / 旧 OCR 保留 / 旧存档调试字段锁定回默认 / 主设置保留 / 内部解锁通道旧语义 全部通过';
+});
+
+check('v0.31 默认值接入模拟：FastCheck 默认开启 → 产生 fast 检测；篡改 fastCheck=false 仍被锁回开启；内部解锁通道显式关闭后不产生', () => {
+  const mk = (opts) => g('createAction')(opts);
+  const attack = mk({ name: '打一下', type: 8, action: 'attack', ensureCast: false });
+  attack.index = 88001;
+  attack.conditionText = 't < 0.2';
+  const wait = mk({ name: '等待', type: 9, action: 'wait(0.35)', ensureCast: false });
+  wait.index = 99001;
+  wait.conditionText = '';
+  const strategy = { info: { name: 'v0.31 默认值测试' }, actions: [attack, wait] };
+  const team = ['钟离', '芙宁娜', '枫原万叶', '玛薇卡'];
+  // 默认路径：使用 v0.31 新默认（OCR 28/30/35、古树 4/5/6、FastCheck 开启）
+  const base = { durationSec: 6, seed: 12345, ping: { min: 80, avg: 80, max: 80 } };
+  const settings = g('normalizeTlSettings')(base);
+  if (JSON.stringify(settings.ocr) !== '{"min":28,"avg":30,"max":35}' || JSON.stringify(settings.ancient) !== '{"min":4,"avg":5,"max":6}') {
+    throw new Error('默认模拟设置应使用新 OCR / ancient 默认：' + JSON.stringify({ ocr: settings.ocr, ancient: settings.ancient }));
+  }
+  const res = g('tlSimulate')({ strategy, team, settings });
+  if (!res || res.ok === false) throw new Error('默认设置下模拟失败：' + (res && res.error));
+  const fastOn = res.events.filter(e => e.type === 'BattleEndCheck' && e.reason === 'fast');
+  if (!fastOn.length) throw new Error('默认 FastCheck 开启（内置默认口径），应产生 fast 检测事件');
+  // 旧存档 / 直接篡改 fastCheck=false → 归一化锁回 true，引擎仍按开启处理
+  const lockedSettings = g('normalizeTlSettings')(Object.assign({}, base, { fastCheck: false, fastCheckParams: '', checkTimeMs: 1 }));
+  if (lockedSettings.fastCheck !== true || lockedSettings.fastCheckParams !== '0.4' || lockedSettings.checkTimeMs !== 400) {
+    throw new Error('篡改的 fastCheck / fastCheckParams / checkTimeMs 应被锁回内置默认：' + JSON.stringify({ fastCheck: lockedSettings.fastCheck, params: lockedSettings.fastCheckParams, checkTimeMs: lockedSettings.checkTimeMs }));
+  }
+  const stillOn = g('tlSimulate')({ strategy, team, settings: lockedSettings });
+  if (!stillOn || stillOn.ok === false) throw new Error('锁定设置下模拟失败：' + (stillOn && stillOn.error));
+  const fastStill = stillOn.events.filter(e => e.type === 'BattleEndCheck' && e.reason === 'fast');
+  if (!fastStill.length) throw new Error('篡改 fastCheck=false 被锁回 true 后，引擎仍应产生 fast 检测事件');
+  // 内部解锁通道（仅测试 / 未来恢复）：显式关闭 FastCheck 后不产生 fast 检测
+  const offSettings = g('normalizeTlSettings')(Object.assign({}, base, { fastCheck: false }), { allowDebugOverrides: true });
+  if (offSettings.fastCheck !== false) throw new Error('内部解锁通道应允许 fastCheck=false');
+  const off = g('tlSimulate')({ strategy, team, settings: offSettings });
+  if (!off || off.ok === false) throw new Error('显式关闭 FastCheck 后模拟失败：' + (off && off.error));
+  const fastOff = off.events.filter(e => e.type === 'BattleEndCheck' && e.reason === 'fast');
+  if (fastOff.length || off.summary.fastCheckCount) {
+    throw new Error(`内部解锁通道显式关闭 FastCheck 后不应产生 fast 检测事件：${fastOff.length} / summary ${off.summary.fastCheckCount}`);
+  }
+  return `默认路径产生 ${fastOn.length} 次 fast 检测；篡改 fastCheck=false 仍锁回开启（${fastStill.length} 次）；内部解锁通道关闭后 0 次`;
+});
+
+check('v0.19：设置卡片底部有「将设置重置回默认值」与「重新从策略同步命座并重置充能」按钮（含 tooltip 说明）', () => {
+  const pane = tlRenderForTest(['芙宁娜', '枫原万叶', '钟离', '纳西妲']);
+  const html = pane.innerHTML;
+  const resetBtn = pane.querySelector('[data-act="tl-reset-defaults"]');
+  const syncBtn = pane.querySelector('[data-act="tl-sync-cons"]');
+  if (!resetBtn) throw new Error('缺少「将设置重置回默认值」按钮');
+  if (!resetBtn.textContent.includes('将设置重置回默认值')) throw new Error('重置按钮文案不对：' + resetBtn.textContent);
+  if (!/不重置角色命座/.test(resetBtn.getAttribute('title') || '') || !/充能/.test(resetBtn.getAttribute('title') || '')) {
+    throw new Error('重置按钮 tooltip 应写清不重置命座 / 充能：' + resetBtn.getAttribute('title'));
+  }
+  if (!syncBtn) throw new Error('缺少「重新从策略同步命座并重置充能」按钮');
+  if (!syncBtn.textContent.includes('重新从策略同步命座并重置充能')) throw new Error('同步按钮文案不对：' + syncBtn.textContent);
+  const syncTitle = syncBtn.getAttribute('title') || '';
+  if (!/200%/.test(syncTitle) || !/不包含充能效率信息/.test(syncTitle)) throw new Error('同步按钮 tooltip 不对：' + syncTitle);
+  if (!/将设置重置回默认值/.test(html) || !/重新从策略同步命座并重置充能/.test(html)) throw new Error('卡片 HTML 里缺少两个按钮文案');
+  tlRenderForTest([]);
+  const emptyHtml = dom.window.$('paneTimeline').innerHTML;
+  if (!emptyHtml.includes('data-act="tl-reset-defaults"')) throw new Error('未选队伍时也应能重置默认设置');
+  return '两个按钮 / 文案 / tooltip 均存在；未选队伍时重置按钮仍在';
+});
+
+check('v0.19：「将设置重置回默认值」确认后除 cons/er/traveler/zoom/collapsed 外全部恢复默认', () => {
+  const saved = JSON.parse(JSON.stringify(g('normalizeTlSettings')(tlOf())));
+  try {
+    tlRenderForTest(['芙宁娜', '枫原万叶', '钟离', '纳西妲']);
+    const tl0 = tlOf();
+    // 预置一组非默认值 + 需要保留的字段
+    tl0.cons = { '钟离': 6 };
+    tl0.er = { '钟离': 300 };
+    tl0.travelerGender = '空';
+    tl0.travelerElement = 5;
+    tl0.zoom = 2.5;
+    tl0.collapsed = { buff: true, cd: false, diag: true };
+    tl0.ping = { min: 120, avg: 130, max: 140 };
+    tl0.fastCheck = false;
+    tl0.blockCheckBeforeBattleSeconds = 5;
+    tl0.damageNumberMode = 'disable';
+    tl0.checkDelayTimes = {};
+    tl0.lowHpThreshold = 33;
+    tl0._result = { ok: true };
+    tl0._simKey = 'old';
+    // 第一次：弹确认框，点「取消」不应重置
+    clickAct('tl-reset-defaults');
+    if (!g('isModalOpen')()) throw new Error('点「将设置重置回默认值」应弹确认框');
+    if (!$('modalTitle').innerHTML.includes('将设置重置回默认值')) throw new Error('确认框标题不对：' + $('modalTitle').innerHTML);
+    if (!/除角色命座、充能、旅行者设置外/.test($('modalBody').innerHTML)) throw new Error('确认框文案应说明不重置项');
+    $('modalFoot').children.find(b => b.textContent === '取消').click();
+    if (g('isModalOpen')()) throw new Error('点「取消」应关闭确认框');
+    if (tlOf().fastCheck !== false) throw new Error('点「取消」不应重置设置');
+    // 第二次：确认重置
+    clickAct('tl-reset-defaults');
+    $('modalFoot').children.find(b => b.textContent === '恢复默认值').click();
+    if (g('isModalOpen')()) throw new Error('确认后应关闭确认框');
+    const def = g('normalizeTlSettings')({});
+    const after = g('normalizeTlSettings')(tlOf());
+    const KEEP = ['cons', 'er', 'travelerGender', 'travelerElement', 'zoom', 'collapsed'];
+    for (const k of Object.keys(def)) {
+      if (KEEP.includes(k)) continue;
+      if (JSON.stringify(after[k]) !== JSON.stringify(def[k])) {
+        throw new Error(`重置后 ${k} 应为默认值 ${JSON.stringify(def[k])}，实际 ${JSON.stringify(after[k])}`);
+      }
+    }
+    // 保留项原样保留
+    if (JSON.stringify(tlOf().cons) !== '{"钟离":6}') throw new Error('重置不应清掉命座：' + JSON.stringify(tlOf().cons));
+    if (JSON.stringify(tlOf().er) !== '{"钟离":300}') throw new Error('重置不应清掉充能：' + JSON.stringify(tlOf().er));
+    if (tlOf().travelerGender !== '空' || tlOf().travelerElement !== 5) throw new Error('重置不应改旅行者设置');
+    if (tlOf().zoom !== 2.5) throw new Error('重置不应改缩放');
+    if (JSON.stringify(tlOf().collapsed) !== '{"buff":true,"cd":false,"diag":true}') throw new Error('重置不应改折叠状态：' + JSON.stringify(tlOf().collapsed));
+    // 旧模拟缓存清掉 + 强制重新模拟
+    if (tlOf()._result !== undefined) throw new Error('重置应清掉旧模拟结果缓存');
+    if (tlOf()._simKey !== '') throw new Error('重置应作废旧模拟缓存键（_simKey=""）');
+    if (!g('app')._tlSimTimer) throw new Error('重置后应排一次重新模拟');
+    // 已写 LS_TIMELINE
+    const savedLs = JSON.parse(dom.localStorage.getItem(g('LS_TIMELINE')) || 'null');
+    if (!savedLs) throw new Error('重置后应写 LS_TIMELINE');
+    if (savedLs.fastCheck !== def.fastCheck || savedLs.blockCheckBeforeBattleSeconds !== def.blockCheckBeforeBattleSeconds) {
+      throw new Error('LS_TIMELINE 里的设置不是默认值');
+    }
+    if (savedLs._result || savedLs._simKey) throw new Error('LS_TIMELINE 不应保存模拟缓存 / 内存字段');
+    return '确认后 19 项设置恢复默认；cons/er/traveler/zoom/collapsed 保留；缓存作废并重新模拟';
+  } finally {
+    g('closeModal')(null);
+    const tl = tlOf();
+    for (const [k, v] of Object.entries(saved)) tl[k] = JSON.parse(JSON.stringify(v));
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+check('v0.19：「重新从策略同步命座并重置充能」清空 cons/er，读取回退策略命座 / 默认 200% 并重新模拟', () => {
+  const saved = JSON.parse(JSON.stringify(g('normalizeTlSettings')(tlOf())));
+  try {
+    const team = ['芙宁娜', '枫原万叶', '钟离', '纳西妲'];
+    tlRenderForTest(team);
+    const tl0 = tlOf();
+    tl0.cons = { '钟离': 6, '芙宁娜': 2 };
+    tl0.er = { '钟离': 300, '芙宁娜': 250 };
+    clickAct('tl-sync-cons');
+    if (Object.keys(tlOf().cons || {}).length) throw new Error('同步后 cons 应清空：' + JSON.stringify(tlOf().cons));
+    if (Object.keys(tlOf().er || {}).length) throw new Error('同步后 er 应清空：' + JSON.stringify(tlOf().er));
+    const derived = Number(g('consLevelOf')(g('state').strategy.actions, '钟离')) || 0;
+    if (g('tlSettingValue')('cons.钟离') !== derived) throw new Error('命座读取应回退到策略推导值 ' + derived + '，实际 ' + g('tlSettingValue')('cons.钟离'));
+    if (g('tlSettingValue')('er.钟离') !== 200) throw new Error('充能读取应回退到默认 200%，实际 ' + g('tlSettingValue')('er.钟离'));
+    // 面板已重建：充能控件显示 200
+    const erInput = dom.window.$('paneTimeline').querySelector('[data-kind="tl"][data-field="er.钟离"]');
+    if (!erInput) throw new Error('重建后的面板缺少充能控件');
+    if (erInput.value !== '200') throw new Error('重建后充能控件应显示默认 200，实际 ' + erInput.value);
+    // 强制重新模拟
+    if (tlOf()._simKey !== '' || !g('app')._tlSimTimer) throw new Error('同步后应作废缓存并排一次重新模拟');
+    return 'cons/er 已清空；命座回退策略推导、充能回退 200；面板重建并重新模拟';
+  } finally {
+    g('closeModal')(null);
+    const tl = tlOf();
+    for (const [k, v] of Object.entries(saved)) tl[k] = JSON.parse(JSON.stringify(v));
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+﻿check('v0.31：主设置区 OCR / 古树默认显示 28/30/35、4/5/6；转火间隔 title 含定义；新按钮「查看模拟中采用的战斗设置」+ 弹窗只读 BGI 战斗设置项原文（仅 §1 块，SHA-256 钉住）', () => {
+  const saved = JSON.parse(JSON.stringify(g('normalizeTlSettings')(tlOf())));
+  try {
+    Object.assign(tlOf(), g('tlDefaultSettings')());
+    g('tlNormalizeInPlace')();
+    const pane = tlRenderForTest([]);
+    const q = (f) => pane.querySelector(`[data-kind="tl"][data-field="${f}"]`);
+    for (const [f, want] of [['ocr.min', '28'], ['ocr.avg', '30'], ['ocr.max', '35'], ['ancient.min', '4'], ['ancient.avg', '5'], ['ancient.max', '6'], ['transfer.min', '3'], ['transfer.avg', '10'], ['transfer.max', '30']]) {
+      const el = q(f);
+      if (!el) throw new Error('缺少设置控件：' + f);
+      if (String(el.value) !== want) throw new Error(`默认显示不对：${f} 应为 ${want}，实际 ${el.value}`);
+    }
+    const html = pane.innerHTML;
+    if (!html.includes('OCR识别用时（ms）') || !html.includes('古树检测用时（ms）')) throw new Error('主设置区缺少 OCR / 古树检测用时标题');
+    // 转火间隔：三个输入框的 title 都要含新定义，且不再说“重生”
+    const trGroup = q('transfer.avg').closest('.tl-set-group');
+    if (!trGroup) throw new Error('找不到转火间隔设置组');
+    for (const k of ['transfer.min', 'transfer.avg', 'transfer.max']) {
+      // range() 把 title 放在包着输入框的 <label> 上（鼠标移到对应输入框时提示）
+      const lab = q(k).closest('label');
+      const t = (lab && lab.getAttribute('title')) || q(k).getAttribute('title') || '';
+      if (!t.includes('由于敌人被击败，导致需要转移攻击目标的间隔')) throw new Error(`转火间隔 ${k} 的 title 应包含定义「由于敌人被击败，导致需要转移攻击目标的间隔」：` + t);
+      if (!t.includes('范围 1–60')) throw new Error(`转火间隔 ${k} 的 title 应包含范围 1–60：` + t);
+      if (/重生/.test(t)) throw new Error(`转火间隔 ${k} 的 title 不应再提“重生”：` + t);
+    }
+    // 新按钮：在「时间轴模拟设置」卡片内、可见、文字严格
+    const viewBtn = pane.querySelector('[data-act="tl-view-battle-settings"]');
+    if (!viewBtn) throw new Error('缺少「查看模拟中采用的战斗设置」按钮');
+    if (viewBtn.hasAttribute('hidden')) throw new Error('「查看模拟中采用的战斗设置」按钮不应隐藏');
+    if (viewBtn.textContent.trim() !== '查看模拟中采用的战斗设置') throw new Error('新按钮文字必须严格为「查看模拟中采用的战斗设置」，实际：' + viewBtn.textContent);
+    const card = viewBtn.closest('.card');
+    if (!card || !card.innerHTML.includes('时间轴模拟设置')) throw new Error('新按钮应位于「时间轴模拟设置」区域');
+    // UI 文案不解释默认值原因（高配置 / 低配置 / 暴露极限 / 真机实测）——内嵌原文除外（弹窗内原文单独验证）
+    if (/高配置|低配置|暴露极限|真机实测/.test(html)) throw new Error('时间轴模拟设置 UI 不应出现默认值调整原因（高配置/低配置/暴露极限/真机实测）');
+    clickAct('tl-view-battle-settings');
+    if (!g('isModalOpen')()) throw new Error('点「查看模拟中采用的战斗设置」应打开 #modal 弹窗');
+    if ($('modalTitle').textContent.trim() !== '模拟中采用的默认战斗设置') throw new Error('弹窗标题不对：' + $('modalTitle').textContent);
+    const bodyEl = $('modalBody');
+    const body = bodyEl.innerHTML;
+    const pre = bodyEl.querySelector('pre.tl-default-settings-doc');
+    if (!pre) throw new Error('弹窗正文缺少只读 <pre class="tl-default-settings-doc">');
+    if (pre.getAttribute('contenteditable') !== null) throw new Error('<pre> 不应可编辑（contenteditable）');
+    if (bodyEl.querySelector('input, textarea, select')) throw new Error('弹窗内不应有可编辑控件（input/textarea/select）');
+    const raw = g('TL_DEFAULT_BATTLE_SETTINGS_TEXT');
+    if (typeof raw !== 'string' || raw.length < 250) throw new Error('内嵌 BGI 块常量 TL_DEFAULT_BATTLE_SETTINGS_TEXT 缺失或过短');
+    if (pre.textContent !== raw) throw new Error('弹窗 <pre> 的文本与内嵌 BGI 块常量不逐字一致');
+    if (pre.innerHTML !== g('esc')(raw)) throw new Error('弹窗 <pre> 未按 HTML 转义（innerHTML 应等于 esc(BGI 块)）');
+    // 弹窗只展示 §1 代码块内的 BGI 战斗设置项原文：以开始标记开头、以结束标记结尾、含两行标记
+    const BLOCK_START = '----------BGI的战斗设置项开始----------';
+    const BLOCK_END = '----------BGI的战斗设置项结束----------';
+    if (!raw.startsWith(BLOCK_START)) throw new Error('内嵌常量必须以 BGI 开始标记开头');
+    if (!raw.endsWith(BLOCK_END)) throw new Error('内嵌常量必须以 BGI 结束标记结尾');
+    if (raw.split(BLOCK_START).length !== 2 || raw.split(BLOCK_END).length !== 2) throw new Error('BGI 开始/结束标记必须各恰好出现 1 次');
+    for (const needle of ['战斗结束检测相关设置', '自动检测战斗结束：开启', '更快触发战斗结束检查参数：0.4', '旋转寻找敌人位置：开启（旋转速度条拉到最右边，再往左拉一格）', '检查战斗结束的延时：0.4;钟离,1.4;', '战斗中视觉识别配置', '战斗中持续索敌: 开启', '伤害数字识别模式：颜色识别', '索敌识别间隔（毫秒）：50']) {
+      if (!raw.includes(needle)) throw new Error('内嵌 BGI 块缺少关键设置项：' + needle);
+    }
+    // 不应夹带文档标题 / 映射表 / §2.1 v0.31 发布默认 / OCR·古树 / 原因等冗余内容
+    for (const bad of ['唯一权威口径', 'BGI 设置项 → 编辑器字段映射', 'v0.31 发布默认', 'OCR识别用时', '古树检测用时', '默认战斗设置原文', '调整原因', '映射表', '§', '原因']) {
+      if (raw.includes(bad)) throw new Error('弹窗 BGI 块不应包含冗余内容：' + bad);
+    }
+    if (!bodyEl.innerHTML.includes('以下为编辑器内采用的 BGI 战斗设置项，当前版本暂不提供编辑')) throw new Error('弹窗缺少简短提示（编辑器内采用的 BGI 战斗设置项，当前版本暂不提供编辑）');
+    // BGI 块 SHA-256 钉住（= 交付时从默认战斗设置原文 §1 提取的 BGI 块；归档后仍可校验）
+    const sha = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+    const PINNED = '81fc6a7f5cafaa45a5ed7311e3cb7d28dec0c35e85b5be29b2f2756a41713ee8';
+    if (sha !== PINNED) throw new Error('内嵌 BGI 块 SHA-256 与钉住值不一致：' + sha + '，期望 ' + PINNED);
+    // 如显式提供原文路径（交付时用 DEFAULT_SETTINGS_DOC 传入），提取其中 BGI 块与内嵌常量逐字比对（不硬编码归档路径）
+    const docArg = process.env.DEFAULT_SETTINGS_DOC;
+    if (docArg) {
+      if (!fs.existsSync(docArg)) throw new Error('DEFAULT_SETTINGS_DOC 指向的文件不存在：' + docArg);
+      const docText = fs.readFileSync(docArg, 'utf8');
+      // 只从围栏代码块中提取：文档正文可能内联提到两行标记的名字（如 v0.31 说明），不能全文 indexOf
+      const hits = [...docText.matchAll(/```[^\r\n]*\r?\n(----------BGI的战斗设置项开始----------[\s\S]*?----------BGI的战斗设置项结束----------)\r?\n```/g)];
+      if (hits.length !== 1) throw new Error('DEFAULT_SETTINGS_DOC 原文应恰好命中 1 个含 BGI 标记的围栏代码块（正文内联标记不算），实际 ' + hits.length);
+      const extracted = hits[0][1];
+      if (!extracted.startsWith(BLOCK_START) || !extracted.endsWith(BLOCK_END)) throw new Error('BGI 代码块内标记应位于块首尾');
+      if (extracted.split(BLOCK_START).length !== 2 || extracted.split(BLOCK_END).length !== 2) throw new Error('BGI 代码块内开始/结束标记应各恰好出现 1 次');
+      if (extracted !== raw) throw new Error('从 DEFAULT_SETTINGS_DOC 提取出的 BGI 块与内嵌常量不逐字一致');
+    }
+    if (bodyEl.querySelector('button')) throw new Error('弹窗正文内不应有按钮（按钮应在 #modalFoot）');
+    // 底部「关闭」按钮可关闭
+    const closeBtn = $('modalFoot').children.find(b => b.textContent === '关闭');
+    if (!closeBtn) throw new Error('弹窗底部缺少「关闭」按钮');
+    closeBtn.click();
+    if (g('isModalOpen')()) throw new Error('点「关闭」后弹窗应关闭');
+    return `OCR 28/30/35、古树 4/5/6、转火默认 3/10/30 与定义 title 正确；新按钮 / 标题 / 只读 pre / 仅 BGI 块（${raw.length} 字符 / ${Buffer.byteLength(raw, 'utf8')} 字节，无冗余）/ 转义 / SHA-256 / 关闭 均通过`;
+  } finally {
+    g('closeModal')(null);
+    const tl = tlOf();
+    for (const [k, v] of Object.entries(saved)) tl[k] = JSON.parse(JSON.stringify(v));
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+check('Q36：充能 0–500 / 时长 10–600 / 转火 1–60，越界输入被 clamp 到边界', () => {
+  const tl0 = tlOf();
+  const saved = { er: JSON.parse(JSON.stringify(tl0.er || {})), durationSec: tl0.durationSec, transfer: { ...tl0.transfer } };
+  try {
+    const pane = tlRenderForTest(['芙宁娜', '枫原万叶', '钟离', '纳西妲']);
+    const q = (f) => pane.querySelector(`[data-kind="tl"][data-field="${f}"]`);
+    const er = q('er.芙宁娜');
+    if (!er) throw new Error('缺少元素充能效率输入框');
+    if (er.getAttribute('min') !== '0' || er.getAttribute('max') !== '500') {
+      throw new Error(`充能 input 范围应为 0–500，实际 ${er.getAttribute('min')}–${er.getAttribute('max')}`);
+    }
+    const dur = q('durationSec');
+    if (!dur) throw new Error('缺少模拟持续时间输入框');
+    if (dur.getAttribute('min') !== '10' || dur.getAttribute('max') !== '600') {
+      throw new Error(`时长 input 范围应为 10–600，实际 ${dur.getAttribute('min')}–${dur.getAttribute('max')}`);
+    }
+    for (const k of ['transfer.min', 'transfer.avg', 'transfer.max']) {
+      const el = q(k);
+      if (!el) throw new Error('缺少转火间隔输入框：' + k);
+      if (el.getAttribute('min') !== '1' || el.getAttribute('max') !== '60') {
+        throw new Error(`转火 input 范围应为 1–60（${k}），实际 ${el.getAttribute('min')}–${el.getAttribute('max')}`);
+      }
+    }
+    const setNum = (f, v) => { const el = q(f); el.value = String(v); el.dispatch('input'); };
+    setNum('er.芙宁娜', 999);
+    if (tlOf().er['芙宁娜'] !== 500) throw new Error('充能 999 应被 clamp 到 500，实际 ' + tlOf().er['芙宁娜']);
+    setNum('er.芙宁娜', -5);
+    if (tlOf().er['芙宁娜'] !== 0) throw new Error('充能 -5 应被 clamp 到 0，实际 ' + tlOf().er['芙宁娜']);
+    setNum('durationSec', 1);
+    if (tlOf().durationSec !== 10) throw new Error('时长 1 应被 clamp 到 10，实际 ' + tlOf().durationSec);
+    setNum('durationSec', 9999);
+    if (tlOf().durationSec !== 600) throw new Error('时长 9999 应被 clamp 到 600，实际 ' + tlOf().durationSec);
+    setNum('transfer.min', 0);
+    if (tlOf().transfer.min !== 1) throw new Error('转火最小值 0 应被 clamp 到 1，实际 ' + tlOf().transfer.min);
+    setNum('transfer.max', 999);
+    if (tlOf().transfer.max !== 60) throw new Error('转火最大值 999 应被 clamp 到 60，实际 ' + tlOf().transfer.max);
+    const tr = tlOf().transfer;
+    if (!(tr.min <= tr.avg && tr.avg <= tr.max)) throw new Error('转火间隔应保持 min ≤ avg ≤ max');
+    return '范围 0–500 / 10–600 / 1–60；越界输入均被 clamp';
+  } finally {
+    const tl = tlOf();
+    tl.er = saved.er;
+    tl.durationSec = saved.durationSec;
+    tl.transfer = saved.transfer;
+    tlClearTimers();
+    tlRenderForTest([]);
+  }
+});
+
+check('Q37：虚拟受击 / 被击败段的红色系 class、tooltip flags 翻译（图例已按 Q42 移除）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  try {
+    tl0._axes = {
+      durationMs: 120000,
+      rows: [{
+        lane: 'action', char: '芙宁娜', charName: '芙宁娜', segments: [
+          { startMs: 1000, endMs: 3000, labelSegs: ['（虚拟）受击', '重受击'], flags: ['hitstun', 'heavy'], tooltip: { title: '（虚拟）受击 · 重受击', lines: ['伤害 70%'] } },
+          { startMs: 4000, endMs: 5000, labelSegs: ['（虚拟）受击', '轻受击'], flags: ['hitstun', 'light'] },
+          { startMs: 6000, endMs: 7000, labelSegs: ['被击败'], flags: ['death'] },
+          { startMs: 8000, endMs: 9000, labelSegs: ['护盾免伤'], flags: ['shield'] },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    if (!wrap.querySelector('.tl-seg-hitstun.tl-seg-hitstun-heavy')) throw new Error('重受击段缺少 tl-seg-hitstun / tl-seg-hitstun-heavy class');
+    if (!wrap.querySelector('.tl-seg-hitstun.tl-seg-hitstun-light')) throw new Error('轻受击段缺少 tl-seg-hitstun / tl-seg-hitstun-light class');
+    if (!wrap.querySelector('.tl-seg-death')) throw new Error('被击败段缺少 tl-seg-death class');
+    if (!wrap.querySelector('.tl-seg-shield')) throw new Error('护盾免伤标记缺少 tl-seg-shield class');
+    const chartHtml = wrap.innerHTML;
+    // Q42 / R-U3：图表上方不再有「红色段 = 模拟器凑出的…」图例；差异提醒只保留在受击段 tooltip
+    if (chartHtml.includes('红色段 = 模拟器凑出的')) throw new Error('图表 HTML 不应再包含「红色段 = 模拟器凑出的…」图例文案（Q42）');
+    if (chartHtml.includes('tl-legend')) throw new Error('图表不应再渲染 .tl-legend 图例节点（Q42）');
+    // tooltip 的 flags 翻译表
+    const title = g('tlSegTitle')({ labelSegs: ['x'], flags: ['hitstun', 'heavy', 'light', 'death', 'shield', 'invincible', 'superarmor'], tooltip: {} });
+    for (const s of ['（虚拟）受击（模拟）', '重受击', '轻受击', '被击败', '护盾免伤', '无敌免伤', '霸体']) {
+      if (!title.includes(s)) throw new Error('tooltip flags 翻译缺少：' + s + '（实际：' + title.replace(/\n/g, ' | ') + '）');
+    }
+    if (!/差异/.test(title)) throw new Error('受击段 tooltip 应包含模拟机制差异提醒');
+    // index.html 不参与 test_ui 的脚本加载：样式直接在模板里查
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    for (const cls of ['.tl-seg-hitstun{', '.tl-seg-hitstun-heavy', '.tl-seg-hitstun-light', '.tl-seg-death']) {
+      if (!css.includes(cls)) throw new Error('index.html 缺少样式：' + cls);
+    }
+    for (const cls of ['.tl-legend', '.tl-legend-swatch', '.tl-row-char', '.tl-lbl-char']) {
+      if (css.includes(cls)) throw new Error('index.html 不应再有已删除的样式：' + cls + '（Q42 / Q41）');
+    }
+    return '受击 / 被击败段 class、tooltip 翻译与差异提醒都在；图例与角色空行样式已移除';
+  } finally {
+    tlOf()._axes = savedAxes;
+    g('tlRenderChart')();
+  }
+});
+
+/* ---------------- 动作轴预览 v0.10：Q40 / Q41 / Q42 ---------------- */
+
+/** 从 index.html 的 CSS 文本里取某个选择器块的声明内容（只用于断言样式约束，不做真实样式计算） */
+function tlCssBlock(css, selector) {
+  const escSel = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = css.match(new RegExp(escSel + '\\s*\\{([^}]*)\\}'));
+  return m ? m[1] : '';
+}
+
+check('Q40/R-U1：时间尺主刻度 + 子刻度 + 主刻度竖线层；缩放只重画刻度 / 竖线，不重建段 DOM', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  try {
+    tl0.zoom = 1;
+    tl0._axes = {
+      durationMs: 120000,
+      rows: [{
+        lane: 'action', char: '芙宁娜', charName: '芙宁娜', segments: [
+          { startMs: 1000, endMs: 3000, labelSegs: ['E', '元素战技'], flags: [] },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const ticks = wrap.querySelectorAll('.tl-tick');
+    const minors = wrap.querySelectorAll('.tl-tick-minor');
+    if (!ticks.length) throw new Error('时间尺缺少主刻度 .tl-tick');
+    if (!minors.length) throw new Error('时间尺缺少子刻度 .tl-tick-minor');
+    // 主刻度：带数字 + data-step；0 秒必须有刻度
+    for (const t of ticks) {
+      if (!/\d/.test(t.textContent)) throw new Error('主刻度应显示数字（实际「' + t.textContent + '」）');
+      if (!t.getAttribute('data-step')) throw new Error('主刻度缺少 data-step 属性');
+      if (t.getAttribute('style') == null || !/left:/.test(t.getAttribute('style'))) throw new Error('主刻度缺少 left 定位');
+    }
+    if (parseFloat(ticks[0].textContent) !== 0) throw new Error('第一个主刻度应为 0 秒，实际「' + ticks[0].textContent + '」');
+    // 子刻度：短标记、不标数字
+    for (const m of minors) {
+      if (m.textContent.trim() !== '') throw new Error('子刻度不应显示数字（实际「' + m.textContent + '」）');
+      if (minors.length < (ticks.length - 1) * 4) throw new Error('主刻度之间应有 4 条子刻度');
+    }
+    // 竖线层：存在、在每个主刻度位置各一条、数量 = 主刻度数
+    const gl = wrap.querySelector('.tl-gridlines');
+    if (!gl) throw new Error('缺少主刻度竖线层 .tl-gridlines');
+    const vlines = wrap.querySelectorAll('.tl-vline');
+    if (vlines.length !== ticks.length) throw new Error(`竖线数量（${vlines.length}）应等于主刻度数量（${ticks.length}）`);
+    // 竖线层必须在段内容下层、不拦截鼠标（index.html 里查 CSS 文本）
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    const glDecl = tlCssBlock(css, '.tl-gridlines');
+    if (!/pointer-events\s*:\s*none/.test(glDecl)) throw new Error('.tl-gridlines 应设 pointer-events:none（不拦截鼠标）');
+    if (!/inset\s*:\s*0/.test(glDecl)) throw new Error('.tl-gridlines 应设 inset:0（高度 100% 贯穿全部轴）');
+    const zGrid = Number((glDecl.match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+    const zRow = Number((tlCssBlock(css, '.tl-row').match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+    if (!Number.isFinite(zGrid) || !Number.isFinite(zRow) || !(zGrid < zRow)) {
+      throw new Error(`.tl-gridlines 的 z-index（${zGrid}）应低于 .tl-row 的 z-index（${zRow}）`);
+    }
+    // 缩放：主刻度步长变化（px/秒 大 → 步长变小）、竖线随刻度重画、段 DOM 不重建
+    const segBefore = wrap.querySelector('.tl-seg');
+    if (!segBefore) throw new Error('渲染后应至少有一个段节点');
+    const stepBefore = Number(ticks[0].getAttribute('data-step'));
+    g('tlSetZoom')(4);
+    const wrap4 = dom.window.$('tlChartWrap');
+    const ticks4 = wrap4.querySelectorAll('.tl-tick');
+    const step4 = Number(ticks4[0].getAttribute('data-step'));
+    if (!(step4 < stepBefore)) throw new Error(`放大后主刻度步长应变小（${stepBefore}s → ${step4}s）`);
+    if (wrap4.querySelectorAll('.tl-vline').length !== ticks4.length) throw new Error('缩放后竖线数量应与主刻度数量一致');
+    if (wrap4.querySelector('.tl-seg') !== segBefore) throw new Error('缩放不应重建段 DOM（段节点引用变化了）');
+    g('tlSetZoom')(0.4);
+    const wrapSmall = dom.window.$('tlChartWrap');
+    const ticksSmall = wrapSmall.querySelectorAll('.tl-tick');
+    const stepSmall = Number(ticksSmall[0].getAttribute('data-step'));
+    if (!(stepSmall > step4)) throw new Error(`缩小后主刻度步长应变大（${step4}s → ${stepSmall}s）`);
+    if (wrapSmall.querySelector('.tl-seg') !== segBefore) throw new Error('缩放不应重建段 DOM（段节点引用变化了）');
+    if (wrapSmall.querySelectorAll('.tl-vline').length !== ticksSmall.length) throw new Error('缩小后竖线数量应与主刻度数量一致');
+    // 短时长 + 小缩放的边界：按 px 选出的步长可能比整个时长还大 → 至少保留 0 与下一个主刻度（不能只剩一个 0 秒刻度）
+    tl0._axes = { durationMs: 10000, rows: [] };
+    g('tlRenderChart')();
+    const wrapShort = dom.window.$('tlChartWrap');
+    const ticksShort = wrapShort.querySelectorAll('.tl-tick');
+    if (ticksShort.length < 2) throw new Error(`10s 时长 / 0.4× 缩放下至少应有 2 个主刻度，实际 ${ticksShort.length}`);
+    if (parseFloat(ticksShort[0].textContent) !== 0 || !(parseFloat(ticksShort[1].textContent) > 0)) {
+      throw new Error('短时长主刻度应包含 0 与下一个正数刻度');
+    }
+    return `主刻度步长 1× ${stepBefore}s → 4× ${step4}s → 0.4× ${stepSmall}s；竖线数=主刻度数；段 DOM 未重建；短时长刻度 ${ticksShort.length} 个`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q41/R-U2：角色名独立列（.tl-charname 跨该角色全部轴行）、角色组 .tl-cgrp 与粗分隔线，不再有角色空行', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0._axes = tlSynthP5Axes();     // 芙宁娜 6 行 / 枫原万叶 1 行
+    tl0.collapsed = {};
+    g('tlRenderChart')();
+    let wrap = dom.window.$('tlChartWrap');
+    // ① 不再输出只放角色名的空行
+    if (wrap.querySelector('.tl-row-char')) throw new Error('不应再渲染角色名空行 .tl-row-char');
+    if (wrap.querySelector('.tl-lbl-char')) throw new Error('不应再渲染角色名空标签 .tl-lbl-char');
+    // ② 每个角色一个角色名列（名字 + 完整 title）
+    const names = wrap.querySelectorAll('.tl-labels .tl-charname');
+    if (names.length !== 2) throw new Error(`角色名列数量应为 2，实际 ${names.length}`);
+    if (names[0].textContent !== '芙宁娜') throw new Error('第一个角色名列文本应为「芙宁娜」，实际「' + names[0].textContent + '」');
+    if (names[1].textContent !== '枫原万叶') throw new Error('第二个角色名列文本应为「枫原万叶」，实际「' + names[1].textContent + '」');
+    for (const n of names) {
+      if (n.getAttribute('title') !== n.textContent) throw new Error('角色名列 title 应为完整角色名');
+      if (!n.getAttribute('style') || !/border-left-color:/.test(n.getAttribute('style'))) throw new Error('角色名列应有元素色左边框');
+    }
+    // ③ 左右两列都按角色分组：组数 = 角色数；左右逐行对齐（组内轴行数一致、角色名列高 = 行数 × 20px）
+    const leftGroups = wrap.querySelectorAll('.tl-labels .tl-cgrp');
+    const rightGroups = wrap.querySelectorAll('.tl-canvas .tl-cgrp');
+    if (leftGroups.length !== 2) throw new Error(`左列角色组数应为 2，实际 ${leftGroups.length}`);
+    if (rightGroups.length !== 2) throw new Error(`右列角色组数应为 2，实际 ${rightGroups.length}`);
+    for (let i = 0; i < leftGroups.length; i++) {
+      const laneLabels = leftGroups[i].querySelectorAll('.tl-lbl-lane');
+      const laneRows = rightGroups[i].querySelectorAll('.tl-row');
+      if (laneLabels.length !== laneRows.length) {
+        throw new Error(`角色组 ${i} 左右行数不一致：左 ${laneLabels.length} / 右 ${laneRows.length}`);
+      }
+      const name = leftGroups[i].querySelector('.tl-charname');
+      const h = laneRows.length * 20;
+      if (!name.getAttribute('style').includes(`height:${h}px`)) {
+        throw new Error(`角色名列高度应为可见轴行数 × 20px = ${h}px，实际 ${name.getAttribute('style')}`);
+      }
+    }
+    // ④ 折叠的行在左右两列同时不占高度（组行数、角色名列高同步减少）
+    tl0.collapsed = { buff: true };
+    g('tlRenderChart')();
+    wrap = dom.window.$('tlChartWrap');
+    const f = wrap.querySelector('.tl-canvas .tl-cgrp[data-char="芙宁娜"]');
+    if (!f) throw new Error('折叠后应仍能找到芙宁娜的角色组');
+    if (f.querySelectorAll('.tl-row').length !== 4) throw new Error('折叠增益轴后芙宁娜组应只剩 4 行（动作 / 指令 / CD×2）');
+    const fName = wrap.querySelector('.tl-labels .tl-cgrp[data-char="芙宁娜"] .tl-charname');
+    if (!fName.getAttribute('style').includes('height:80px')) throw new Error('折叠后角色名列高度应同步变成 80px');
+    // ⑤ index.html：组间 2px 粗分隔线、角色名列 / 竖线层 / 子刻度样式存在
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    const cgrpBorder = css.match(/\.tl-cgrp\+\.tl-cgrp[^}]*border-top\s*:\s*2px/);
+    if (!cgrpBorder) throw new Error('index.html 缺少角色组之间 border-top:2px 的粗分隔线样式');
+    const cgrpDecl = tlCssBlock(css, '.tl-cgrp');
+    if (!cgrpDecl) throw new Error('index.html 缺少 .tl-cgrp 样式');
+    for (const cls of ['.tl-charname', '.tl-gridlines', '.tl-vline', '.tl-tick-minor']) {
+      if (!css.includes(cls)) throw new Error('index.html 缺少样式：' + cls);
+    }
+    return '每角色一个 .tl-charname（跨行、元素色左边框）；左右 .tl-cgrp 行数逐行对齐；折叠同步；组间 2px 粗线';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q42/R-U3/R-H14：图表不再有受击图例；摘要不再显示「最低血量」；受击 tooltip 差异提醒保留', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    tl0._result = null;
+    tl0._axes = {
+      durationMs: 60000,
+      summary: { actionCount: 3, shieldCoverPct: 84, lowestHpPct: 42 },
+      rows: [{
+        lane: 'action', char: '芙宁娜', charName: '芙宁娜', segments: [
+          { startMs: 1000, endMs: 2000, labelSegs: ['（虚拟）受击'], flags: ['hitstun'] },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+    const chartHtml = dom.window.$('tlChartWrap').innerHTML;
+    if (chartHtml.includes('红色段 = 模拟器凑出的')) throw new Error('图表 HTML 不应再包含「红色段 = 模拟器凑出的」图例文案');
+    const sumHtml = dom.window.$('tlSummary').innerHTML;
+    if (sumHtml.includes('最低血量')) throw new Error('摘要不应再显示「最低血量」（R-H14）');
+    if (!sumHtml.includes('护盾覆盖')) throw new Error('摘要应保留「护盾覆盖」（pct 仍被其它字段使用）');
+    // 受击段的差异提醒只保留在 tooltip
+    const title = g('tlSegTitle')({ labelSegs: ['（虚拟）受击'], flags: ['hitstun'] });
+    if (!/差异/.test(title)) throw new Error('受击段 tooltip 应仍包含模拟机制差异提醒');
+    return '图表无受击图例；摘要无最低血量但保留护盾覆盖；受击 tooltip 差异提醒仍在';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+check('v0.42：摘要不展示治疗/扣血/生命之契（底层字段正值、两入口），其余统计完整且无空卡或0替代', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    const summary = {
+      actionCount: 120, commandCount: 150, eCount: 8, qCount: 4, hitCount: 140, effectHitCount: 17,
+      switchCount: 20, checkCount: 10, retryCount: 0, idleMs: 1234,
+      enemyAttackCount: 96, lightHitCount: 80, heavyHitCount: 16, interruptedCount: 3,
+      shieldCoverPct: 70, death: { char: '芙宁娜', tMs: 95000 }, eCdResetCount: 1, qNotReadyCount: 2,
+      resourceChangeCount: 5, hitlagCount: 2, hitlagFrames: 7, missCount: 4, reactionCount: 3,
+      enemyAttackDelayCount: 2, enemyAttackFrozenFrames: 12, enemyAttackOverloadFrames: 18,
+      enemyFreezeCount: 1, enemyOverloadDelayCount: 1,
+      // 真实事件聚合出的底层兼容字段全部给正值，证明不是“因为数值为0才没显示”。
+      healCount: 12, healPct: 68.6, drainCount: 96, drainPct: 208,
+      bolGainCount: 2, bolGainPct: 65, bolConsumeCount: 3, bolConsumePct: 22.5,
+      // Q42 已删除字段也混入：任何一项被绑定回 DOM 都会让本用例失败。
+      lowestHpPct: 42,
+    };
+    const expected = [
+      ['动作数', '120'], ['指令数', '150'], ['E 释放', '8'], ['Q 释放', '4'], ['命中', '140'], ['效果命中', '17'],
+      ['切人', '20'], ['检测', '10'], ['重试', '0'], ['空转', '1.2s'], ['受击', '96'], ['轻受击', '80'], ['重受击', '16'],
+      ['打断', '3'], ['护盾覆盖', '70%'], ['死亡', '芙宁娜 @ 95.0s'], ['E CD 重置', '1'], ['Q 未就绪', '2'],
+      ['资源变化', '5 条'], ['hitlag 冻结', '2 次 / 7 帧'], ['攻击落空', '4 次'], ['元素反应', '3 次'],
+      ['敌人攻击后移', '2 次 / 0.5s（冻结 1 次 / 超载 1 次）'],
+    ];
+    const assertView = (path) => {
+      const box = dom.window.$('tlSummary');
+      const html = box.innerHTML;
+      const text = box.textContent.replace(/\s+/g, ' ').trim();
+      if (!html.includes('class="tl-summary"') || !html.includes('class="tl-sumitem"')) throw new Error(`${path}：统计容器/卡片缺失`);
+      if (/治疗|扣血|生命之契|最大生命|最低血量/.test(html)) throw new Error(`${path}：摘要仍含血量统计文字：${text}`);
+      const actual = [...box.querySelectorAll('.tl-sumitem')].map((el) => [
+        el.querySelector('.dim').textContent.trim(), el.querySelector('b').textContent.trim(),
+      ]);
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new Error(`${path}：摘要项目/值不符。\n实际=${JSON.stringify(actual)}\n期望=${JSON.stringify(expected)}`);
+      }
+      const count = box.querySelectorAll('.tl-summary').length;
+      if (count !== 1) throw new Error(`${path}：应恰有1个统计容器，实际 ${count}（不可伪造空卡）`);
+    };
+    // 入口A：轴聚合 summary（引擎 result 为空）；入口B：引擎 result.summary（axes 为空）。
+    tl0._result = null;
+    tl0._axes = { durationMs: 60000, summary, rows: [] };
+    g('tlRenderSummary')();
+    assertView('axes.summary');
+    tl0._axes = null;
+    tl0._result = { summary: JSON.parse(JSON.stringify(summary)) };
+    g('tlRenderSummary')();
+    assertView('result.summary');
+    return `两入口均保留23项非血量统计；heal/drain/BoL底层字段均正值但DOM无三项/%最大生命/最低血量，无空卡或0替代`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tlClearTimers();
+    g('tlRenderSummary')();
+  }
+});
+
+check('指令轴「决策」段渲染对齐（轴聚合口径：cat=决策 / flags=[decision]）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  try {
+    tl0._axes = {
+      durationMs: 120000,
+      rows: [{
+        lane: 'command', char: '芙宁娜', charName: '芙宁娜', segments: [
+          { startMs: 2000, endMs: 2100, labelSegs: ['决策', '旋转寻敌'], flags: ['decision'], cat: '决策' },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const seg = wrap.querySelector('.tl-seg-command.tl-seg-decision');
+    if (!seg) throw new Error('指令轴决策段缺少 tl-seg-decision class');
+    if (!seg.getAttribute('title').includes('决策')) throw new Error('决策段 tooltip 缺少「决策」翻译（会显示英文 decision）');
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    if (!css.includes('.tl-seg-decision')) throw new Error('index.html 缺少 .tl-seg-decision 样式');
+    return '决策段 class / tooltip 翻译 / 样式已对齐';
+  } finally {
+    tlOf()._axes = savedAxes;
+    g('tlRenderChart')();
+  }
+});
+
+/* ---------------- v0.22：开场处理并入首个决策段 + 决策段 Q 就绪快照（用户 2026-12-11） ---------------- */
+
+/** 合成角色表（只用 key/name，不依赖真实数据） */
+const tlV022Chars = (keys) => keys.map((k, i) => ({ key: k, name: k, el: 0, slot: i }));
+/** 取某轴行的段 */
+const tlV022RowSegs = (axes, lane, ch) => {
+  const row = axes.rows.find((r) => r.lane === lane && r.char === ch);
+  return row ? row.segments : [];
+};
+/** 段 tooltip 全文（title + lines） */
+const tlV022Txt = (seg) => String((seg.tooltip && seg.tooltip.title) || '') + '\n'
+  + ((seg.tooltip && Array.isArray(seg.tooltip.lines)) ? seg.tooltip.lines.join('\n') : '');
+/** 某轴行上的决策段 */
+const tlV022DecSegs = (axes, ch) => tlV022RowSegs(axes, 'command', ch).filter((s) => (s.flags || []).includes('decision'));
+
+check('v0.22①：开场处理并入首个动作前的决策段（不再单独出现「决策 · 启动」）', () => {
+  // 合成：startup 0–25ms →（无间隔）首个动作前 25–125ms 切人决策 → 指令 125–1100ms
+  const evs = [
+    { t: 25, type: 'Decision', tStart: 0, tEnd: 25, reason: 'startup', char: '甲', note: '识别队伍（古树检测用时）+ 开场处理' },
+    { t: 125, type: 'Decision', tStart: 25, tEnd: 125, reason: 'switch', char: '乙', switchFrom: '甲', switchTo: '乙', note: '切换到乙' },
+    { t: 125, type: 'CommandStart', char: '乙', actionId: 'a1', index: 1, cmdIndex: 0, name: '乙e', priority: 1, condition: '' },
+    { t: 1100, type: 'CommandEnd', char: '乙', actionId: 'a1', index: 1, cmdIndex: 0, tMs: 1100, retries: 0, result: 'ok' },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲', '乙']), durationMs: 5000 });
+  const jia = tlV022DecSegs(axes, '甲');
+  const yi = tlV022DecSegs(axes, '乙');
+  // 甲行（startup 所在角色 / 切人下场角色）：只剩一段 [0,125]（= startup 0–25 + 切人决策 25–125），带「含开场处理」
+  if (jia.length !== 1) throw new Error(`甲行决策段应为 1 段（开场处理已并入），实际 ${jia.length}：${jia.map((s) => s.startMs + '-' + s.endMs).join(',')}`);
+  if (jia[0].startMs !== 0 || jia[0].endMs !== 125) throw new Error(`甲行决策段应为 0–125ms，实际 ${jia[0].startMs}–${jia[0].endMs}`);
+  if (!tlV022Txt(jia[0]).includes('含开场处理')) throw new Error('并入后的甲行决策段 tooltip 缺少「含开场处理」：\n' + tlV022Txt(jia[0]));
+  // 标题 / 第 2 段保持原决策段的命名（不能变成「决策 · 启动」）
+  if (jia[0].labelSegs[0] !== '决策' || jia[0].labelSegs[1] !== '切人识别') throw new Error('并入后的决策段命名应保持「决策 · 切人识别」：' + JSON.stringify(jia[0].labelSegs));
+  // 所有决策段里不再出现「原因：启动」
+  const allDecTxt = axes.rows.filter((r) => r.lane === 'command')
+    .flatMap((r) => r.segments).filter((s) => (s.flags || []).includes('decision')).map(tlV022Txt).join('\n');
+  if (allDecTxt.includes('原因：启动')) throw new Error('开场处理不应再单独生成「决策 · 启动」段');
+  // 乙行（上场角色 / 切人决策本行）保持原区间 25–125，且不显示开场处理（startup 不在该角色行）
+  if (yi.length !== 1 || yi[0].startMs !== 25 || yi[0].endMs !== 125) {
+    throw new Error(`乙行决策段应为 1 段 25–125ms，实际 ${yi.map((s) => s.startMs + '-' + s.endMs).join(',')}`);
+  }
+  if (tlV022Txt(yi[0]).includes('含开场处理')) throw new Error('开场处理只应并入 startup 所在角色行，乙行不应出现「含开场处理」');
+  // 旧不变量：决策段不遮挡同角色命令段（命令段优先裁剪）
+  for (const row of axes.rows.filter((r) => r.lane === 'command')) {
+    const cmds = row.segments.filter((s) => !(s.flags || []).includes('decision'));
+    for (const d of row.segments.filter((s) => (s.flags || []).includes('decision'))) {
+      for (const c of cmds) {
+        if (d.startMs < c.endMs - 1 && d.endMs > c.startMs + 1) {
+          throw new Error(`决策段与同角色命令段重叠：${row.char} ${d.startMs}-${d.endMs} vs ${c.startMs}-${c.endMs}`);
+        }
+      }
+    }
+  }
+  return '甲行 [0,125] 含开场处理且无独立启动段；乙行 [25,125]；决策/命令不重叠';
+});
+
+check('v0.22①：无 startup 事件时行为不变（决策段仍从 tStart 开始、无「含开场处理」/无启动诊断）', () => {
+  const evs = [
+    { t: 125, type: 'Decision', tStart: 25, tEnd: 125, reason: 'switch', char: '乙', switchFrom: '甲', switchTo: '乙' },
+    { t: 125, type: 'CommandStart', char: '乙', actionId: 'a1', index: 1, cmdIndex: 0, name: '乙e' },
+    { t: 1100, type: 'CommandEnd', char: '乙', actionId: 'a1', index: 1, cmdIndex: 0, tMs: 1100 },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲', '乙']), durationMs: 5000 });
+  const jia = tlV022DecSegs(axes, '甲');
+  const yi = tlV022DecSegs(axes, '乙');
+  if (jia.length !== 1 || jia[0].startMs !== 25 || jia[0].endMs !== 125) {
+    throw new Error(`无 startup 时甲行决策段应保持 25–125ms，实际 ${jia.map((s) => s.startMs + '-' + s.endMs).join(',')}`);
+  }
+  if (tlV022Txt(jia[0]).includes('含开场处理')) throw new Error('无 startup 事件时不应出现「含开场处理」');
+  if (yi.length !== 1 || yi[0].startMs !== 25 || yi[0].endMs !== 125) throw new Error('无 startup 时乙行决策段应保持 25–125ms');
+  if (axes.diagnostics.some((d) => /开场处理/.test(String(d && d.text)))) throw new Error('无 startup 事件时不应写开场处理相关诊断');
+  return '无 startup：甲乙两行都保持 25–125ms、无「含开场处理」、无诊断';
+});
+
+check('v0.22①：开场处理与后续决策段之间隔着命令段时回退旧行为并写 info 诊断', () => {
+  const evs = [
+    { t: 25, type: 'Decision', tStart: 0, tEnd: 25, reason: 'startup', char: '甲' },
+    { t: 25, type: 'CommandStart', char: '甲', actionId: 'pre1', index: 0, cmdIndex: 0, name: '战斗前动作' },
+    { t: 400, type: 'CommandEnd', char: '甲', actionId: 'pre1', index: 0, cmdIndex: 0, tMs: 400 },
+    { t: 500, type: 'Decision', tStart: 450, tEnd: 500, reason: 'check', char: '甲' },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲']), durationMs: 5000 });
+  const jia = tlV022DecSegs(axes, '甲');
+  const startupSeg = jia.find((s) => tlV022Txt(s).includes('原因：启动'));
+  if (!startupSeg) throw new Error('结构异常时应回退旧行为、保留「决策 · 启动」段');
+  if (startupSeg.startMs !== 0 || startupSeg.endMs !== 25) throw new Error(`启动段应为 0–25ms，实际 ${startupSeg.startMs}-${startupSeg.endMs}`);
+  if (tlV022Txt(startupSeg).includes('含开场处理')) throw new Error('回退旧行为时启动段不应带「含开场处理」');
+  const checkSeg = jia.find((s) => tlV022Txt(s).includes('原因：结束检测'));
+  if (!checkSeg || checkSeg.startMs !== 450 || checkSeg.endMs !== 500) {
+    throw new Error('回退时后续决策段起点不应被提前（仍为 450–500ms）：' + (checkSeg ? checkSeg.startMs + '-' + checkSeg.endMs : '无'));
+  }
+  if (!axes.diagnostics.some((d) => d && d.level === 'info' && /开场处理/.test(String(d.text)))) {
+    throw new Error('回退旧行为时必须写 info 诊断说明原因');
+  }
+  return '启动段 [0,25] 保留 + 后续决策段 450–500 不变 + info 诊断已写';
+});
+
+check('v0.22②：决策段 tooltip 追加 Q 就绪快照（标题帧号 / 就绪 / 未就绪原因 / Q冷却 / 资源门槛）', () => {
+  const qSnap = [
+    { key: '甲', name: '甲', ready: true, qKind: 'normal', reasons: [], qCdLeftSec: 0, resources: [] },
+    { key: '乙', name: '乙', ready: false, qKind: 'normal', reasons: ['cd'], qCdLeftSec: 3.04, resources: [] },
+    { key: '丙', name: '丙', ready: false, qKind: 'special', reasons: ['energy', 'resource:战斗意志'], qCdLeftSec: 0,
+      resources: [{ name: '战斗意志', zh: '战斗意志', value: 40, max: 200, min: 100 }] },
+    { key: '丁', name: '丁', ready: false, qKind: 'normal', reasons: ['dead', 'hitstun', 'variant-forbid', 'weird'], qCdLeftSec: 1.25, resources: [] },
+  ];
+  const evs = [
+    { t: 1275, type: 'Decision', tStart: 1000, tEnd: 1275, reason: 'check', char: '甲', qSnap, qSnapMs: 1275 },
+    // qSnapMs 缺失 → 用段 startMs（2000ms → 第 120 帧）
+    { t: 2100, type: 'Decision', tStart: 2000, tEnd: 2100, reason: 'no-hit', char: '甲',
+      qSnap: [{ key: '甲', name: '甲', ready: true, reasons: [], qCdLeftSec: 0, resources: [] }] },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲', '乙', '丙', '丁']), durationMs: 5000 });
+  const segs = tlV022DecSegs(axes, '甲');
+  const seg = segs.find((s) => s.startMs === 1000);
+  if (!seg) throw new Error('没有 1000–1275ms 的决策段');
+  const txt = tlV022Txt(seg);
+  // 原有 title / lines 保持
+  if (seg.tooltip.title !== '决策 · 结束检测') throw new Error('决策段 title 被改变：' + seg.tooltip.title);
+  if (!txt.includes('原因：结束检测')) throw new Error('决策段原有「原因」行丢失：\n' + txt);
+  const frame = Math.floor(1275 * 60 / 1000); // 76（与 Q77 指令轴段 frame 口径一致；round 会是 77）
+  if (!txt.includes(`Q 就绪（第 ${frame} 帧条件求值时识别）：`)) throw new Error(`缺少 Q 就绪标题 / 帧号（期望第 ${frame} 帧）：\n` + txt);
+  if (!txt.includes('甲：就绪')) throw new Error('缺少 ready=true 的「甲：就绪」行：\n' + txt);
+  if (!txt.includes('乙：未就绪（Q冷却 3.0s）')) throw new Error('cd 原因 / Q冷却 文案不符（期望「乙：未就绪（Q冷却 3.0s）」）：\n' + txt);
+  if (!txt.includes('丙：未就绪（能量不足 · 资源不足（战斗意志）；资源 战斗意志 40/200，门槛 ≥100）')) {
+    throw new Error('资源门槛 / resource:<name> 原因文案不符：\n' + txt);
+  }
+  if (!txt.includes('丁：未就绪（角色不可行动 · 受击硬直 · 变体被禁用 · weird；Q冷却 1.3s）')) {
+    throw new Error('dead/hitstun/variant-forbid/未知原因 文案不符：\n' + txt);
+  }
+  // 4 人每人一行（= 标题 + 4 行，不多不少）
+  const qLines = seg.tooltip.lines.filter((l) => /^(甲|乙|丙|丁)：/.test(String(l)));
+  if (qLines.length !== 4) throw new Error(`Q 就绪快照应为 4 行角色行，实际 ${qLines.length}：\n${qLines.join('\n')}`);
+  // qSnapMs 缺失 → 用段 startMs 算帧号
+  const seg2 = segs.find((s) => s.startMs === 2000);
+  if (!seg2) throw new Error('没有 2000–2100ms 的决策段');
+  if (!tlV022Txt(seg2).includes('Q 就绪（第 120 帧条件求值时识别）：')) {
+    throw new Error('qSnapMs 缺失时应回退用段 startMs 算帧号（2000ms → 第 120 帧）：\n' + tlV022Txt(seg2));
+  }
+  // 端到端：title 属性（tooltip 渲染）也带 Q 就绪快照，且不影响指令段其它 tooltip 字段
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  try {
+    tl0._axes = axes;
+    g('tlRenderChart')();
+    const el = dom.window.$('tlChartWrap').querySelector('.tl-seg-command.tl-seg-decision');
+    if (!el) throw new Error('没有渲染出决策段 DOM');
+    const title = el.getAttribute('title') || '';
+    if (!title.includes('Q 就绪（第 76 帧条件求值时识别）：') || !title.includes('甲：就绪')) {
+      throw new Error('决策段 DOM title 缺少 Q 就绪快照：\n' + title);
+    }
+  } finally {
+    tlOf()._axes = savedAxes;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+  return `Q 就绪标题（第 ${frame} 帧）+ 4 行（就绪/冷却/资源门槛/多原因）+ qSnapMs 缺失回退 + DOM title`;
+});
+
+check('v0.22②：qSnap 缺失 / 空数组时决策段 tooltip 完全不变（严格向后兼容）', () => {
+  const mk = () => g('tlBuildAxes')([
+    { t: 2000, type: 'Decision', tStart: 1900, tEnd: 2000, reason: 'no-hit', char: '甲' },
+  ], { chars: tlV022Chars(['甲']), durationMs: 5000 });
+  const plain = tlV022DecSegs(mk(), '甲')[0];
+  if (!plain) throw new Error('没有决策段');
+  const expected = [
+    '时间：1.900s – 2.000s',
+    '起止帧：第 114 帧 – 第 119 帧（60fps）',
+    '类型：决策时间（不是指令执行）',
+    '原因：无命中',
+    '耗时：0.100s',
+  ];
+  if (JSON.stringify(plain.tooltip.lines) !== JSON.stringify(expected)) {
+    throw new Error('qSnap 缺失时决策段 tooltip.lines 应与旧版逐字一致：\n' + JSON.stringify(plain.tooltip.lines));
+  }
+  const emptyAx = g('tlBuildAxes')([
+    { t: 2000, type: 'Decision', tStart: 1900, tEnd: 2000, reason: 'no-hit', char: '甲', qSnap: [], qSnapMs: 1900 },
+  ], { chars: tlV022Chars(['甲']), durationMs: 5000 });
+  const emptySeg = tlV022DecSegs(emptyAx, '甲')[0];
+  if (JSON.stringify(emptySeg.tooltip.lines) !== JSON.stringify(expected)) {
+    throw new Error('qSnap=[] 时决策段 tooltip.lines 应与旧版逐字一致：\n' + JSON.stringify(emptySeg.tooltip.lines));
+  }
+  const allTxt = emptyAx.rows.flatMap((r) => r.segments).map(tlV022Txt).join('\n');
+  if (allTxt.includes('Q 就绪')) throw new Error('qSnap 缺失 / 空数组时不应出现「Q 就绪」');
+  return 'qSnap 缺失 / [] 时 tooltip.lines 与旧版逐字一致（无「Q 就绪」）';
+});
+
+/* ---------------- v0.23 / Q95：决策段 Q 未就绪资源值（元素充能 / 特殊资源 / 能量门槛） ---------------- */
+
+check('v0.23/Q95①：Q 未就绪行补「元素充能 当前/上限」（普通能量 Q）+ pr[0] 特殊能量门槛 + 资源门槛 + 就绪行仅「就绪」', () => {
+  const qSnap = [
+    // 普通能量 Q：能量不足；energyMin = 角色级 burstCost → 不重复输出「门槛 ≥上限」
+    { key: '甲', name: '甲', ready: false, qKind: 'none', reasons: ['energy'], qCdLeftSec: 0,
+      energy: 30, energyMax: 80, burstCost: 80, energyMin: 80, resources: [] },
+    // 特殊能量门槛 Q（pr[0]=30 < burstCost=70，瓦雷莎/菲林斯数据）：显示「门槛 ≥30」
+    { key: '乙', name: '乙', ready: false, qKind: 'none', reasons: ['energy'], qCdLeftSec: 0,
+      energy: 10, energyMax: 70, burstCost: 70, energyMin: 30, resources: [] },
+    // 资源门槛 Q（玛薇卡式：无能量门槛 energyMax=0）+ Q 冷却同时存在：资源值仍要显示（含门槛）
+    { key: '丙', name: '丙', ready: false, qKind: 'none', reasons: ['cd', 'resource:fighting_spirit'], qCdLeftSec: 2.04,
+      energy: 0, energyMax: 0, burstCost: 0, energyMin: null,
+      resources: [{ name: 'fighting_spirit', zh: '战斗意志', value: 0, max: 200, min: 100 }] },
+    // 就绪角色：即使快照带能量/资源值，也只显示「就绪」
+    { key: '丁', name: '丁', ready: true, qKind: 'normal', reasons: [], qCdLeftSec: 0,
+      energy: 80, energyMax: 80, burstCost: 80, energyMin: null, resources: [] },
+  ];
+  const evs = [
+    { t: 1275, type: 'Decision', tStart: 1000, tEnd: 1275, reason: 'check', char: '甲', qSnap, qSnapMs: 1275 },
+    // 旧快照（没有 energy / energyMin 字段）：与 v0.22 文案逐字兼容，不出现「元素充能」
+    { t: 2275, type: 'Decision', tStart: 2000, tEnd: 2275, reason: 'check', char: '戊', qSnapMs: 2275,
+      qSnap: [{ key: '戊', name: '戊', ready: false, qKind: 'none', reasons: ['energy'], qCdLeftSec: 0, resources: [] }] },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲', '乙', '丙', '丁', '戊']), durationMs: 5000 });
+  const seg = tlV022DecSegs(axes, '甲').find((s) => s.startMs === 1000);
+  if (!seg) throw new Error('没有 1000–1275ms 的决策段');
+  const txt = tlV022Txt(seg);
+  const want = [
+    '甲：未就绪（能量不足；元素充能 30/80）',
+    '乙：未就绪（能量不足；元素充能 10/70，门槛 ≥30）',
+    '丙：未就绪（资源不足（战斗意志）；Q冷却 2.0s；资源 战斗意志 0/200，门槛 ≥100）',
+    '丁：就绪',
+  ];
+  for (const s of want) if (!txt.includes(s)) throw new Error('缺少/不符「' + s + '」：\n' + txt);
+  if (txt.includes('丁：就绪（')) throw new Error('就绪角色不应附加能量/资源明细（Q95 验收 3）：\n' + txt);
+  const segOld = tlV022DecSegs(axes, '戊').find((s) => s.startMs === 2000);
+  if (!segOld) throw new Error('没有 2000–2275ms 的旧快照决策段');
+  const txtOld = tlV022Txt(segOld);
+  if (!txtOld.includes('戊：未就绪（能量不足）')) throw new Error('旧快照（缺 energy 字段）tooltip 应逐字保持 v0.22 文案：\n' + txtOld);
+  if (txtOld.includes('元素充能')) throw new Error('旧快照缺 energy 字段时不应出现「元素充能」（逐字兼容）：\n' + txtOld);
+  return '普通能量 30/80 / pr[0] 门槛 ≥30 / 资源+CD 同行 / 旧快照无能量 / 就绪仅「就绪」';
+});
+
+/* ---------------- v0.23 / Q96：指令轴决策段图层（决策段 z-index 低于指令段） ---------------- */
+
+/** 取 CSS 里某选择器**全部**规则块的声明（同名选择器可能分多条写，例如 .tl-seg-command 底色与 z-index） */
+function tlCssDeclsAll(css, selector) {
+  const escSel = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escSel + '\\s*\\{([^}]*)\\}', 'g');
+  const out = [];
+  let m;
+  while ((m = re.exec(css))) out.push(m[1]);
+  return out.join(';');
+}
+
+check('v0.23/Q96：决策段 z-index 低于同行指令段（极短指令段 tooltip 优先）+ 决策段 class / DOM 断言', () => {
+  const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+  const zOf = (decl) => Number((String(decl).match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+  // 规则存在 + 数值关系（静态 CSS，不做真实布局计算——tools/dom.mjs 不支持布局）
+  const cmdDecl = tlCssDeclsAll(css, '.tl-seg-command');
+  const zCmd = zOf(cmdDecl);
+  const decDecl = tlCssDeclsAll(css, '.tl-seg.tl-seg-decision');
+  const zDec = zOf(decDecl);
+  if (!(zCmd === 2)) throw new Error(`.tl-seg-command 应有 z-index:2（实际 ${zCmd}；声明：${cmdDecl}）`);
+  if (!(zDec === 1)) throw new Error(`.tl-seg.tl-seg-decision 应有 z-index:1（实际 ${zDec}；声明：${decDecl}）`);
+  if (!(zDec < zCmd)) throw new Error(`决策段 z-index（${zDec}）必须低于指令段（${zCmd}）`);
+  // 决策段同时带 .tl-seg-command → 必须用两个类的复合选择器（特异性 2 > 1）才能覆盖上面那条规则
+  if (!/\.tl-seg\.tl-seg-decision\s*\{/.test(css)) {
+    throw new Error('缺少复合选择器 .tl-seg.tl-seg-decision{z-index:1}：决策段同时带 .tl-seg-command，单类选择器会被 .tl-seg-command{z-index:2} 覆盖（或需写在它之后）');
+  }
+  const zHover = zOf(tlCssBlock(css, '.tl-seg:hover'));
+  if (!(zHover > zCmd)) throw new Error(`.tl-seg:hover 的 z-index（${zHover}）应高于指令段（${zCmd}），悬停高亮才能抬升被悬停的段`);
+  // DOM：同一指令行里“极短指令段（最小宽 1.5px 向右伸出）+ 其后紧随的决策段”
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  try {
+    tl0.zoom = 1;
+    tl0._axes = {
+      durationMs: 5000,
+      rows: [{
+        lane: 'command', char: '甲', charName: '甲', segments: [
+          // 2ms 指令段 → tgSegHtml 强制 width=Math.max(1.5,...) = 1.5px，物理上向右伸出
+          { startMs: 1000, endMs: 1002, labelSegs: ['E', '短指令'], flags: [] },
+          // 其后（DOM 中更晚）的决策段：旧实现会盖住指令段 → 悬停读不到动作 tooltip
+          { startMs: 1002, endMs: 1100, labelSegs: ['决策'], flags: ['decision'], cat: '决策' },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    // tools/dom.mjs 的选择器不支持 :not()，按 classList 过滤
+    const allCmd = wrap.querySelectorAll('.tl-seg-command');
+    const cmdEls = allCmd.filter((el) => !el.classList.contains('tl-seg-decision'));
+    const decEls = allCmd.filter((el) => el.classList.contains('tl-seg-decision'));
+    if (cmdEls.length !== 1) throw new Error('应渲染出 1 个指令段（不带 decision 类），实际 ' + cmdEls.length);
+    if (decEls.length !== 1) throw new Error('应渲染出 1 个决策段（同时带 tl-seg-command + tl-seg-decision 类），实际 ' + decEls.length);
+    const cmdStyle = cmdEls[0].getAttribute('style') || '';
+    if (!/width:1\.50px/.test(cmdStyle)) throw new Error('极短指令段应被强制最小宽 1.50px（Q96 重叠场景），实际 style=' + cmdStyle);
+    if (decEls[0].getAttribute('data-lane') !== 'command') throw new Error('决策段应在指令轴行内（data-lane=command）');
+    // DOM 顺序：决策段更晚（旧 bug 的直接原因），所以只能靠 z-index 保证鼠标命中指令段
+    const all = [...allCmd];
+    const iCmd = all.indexOf(cmdEls[0]);
+    const iDec = all.indexOf(decEls[0]);
+    if (!(iCmd >= 0 && iDec > iCmd)) throw new Error('决策段应比指令段更晚出现在 DOM 中（旧 bug 场景：' + iCmd + ' / ' + iDec + '）');
+  } finally {
+    tlOf()._axes = savedAxes;
+    tlOf().zoom = savedZoom;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+  return `CSS：.tl-seg-command{z-index:${zCmd}} > .tl-seg.tl-seg-decision{z-index:${zDec}}，hover=${zHover}；DOM：1.5px 短指令段 + 其后决策段 class/顺序正确`;
+});
+
+check('v0.22 C①：普通动作决策段全部显示（plain/action 事件：标签仅「决策」、原因=普通动作、首段含开场处理）', () => {
+  const evs = [
+    { t: 25, type: 'Decision', tStart: 0, tEnd: 25, reason: 'startup', char: '甲' },
+    // 第 1 个动作前：plain 决策 25–125ms（首轮条件求值+动作级切人识别）
+    { t: 125, type: 'Decision', tStart: 25, tEnd: 125, reason: 'plain', char: '甲' },
+    { t: 125, type: 'CommandStart', char: '甲', actionId: 'a1', index: 1, cmdIndex: 0, name: '甲e' },
+    { t: 1100, type: 'CommandEnd', char: '甲', actionId: 'a1', index: 1, cmdIndex: 0, tMs: 1100 },
+    // 第 2 个动作：reason 用 'action' 别名（sched 可能用 plain / action 之一），带 qSnap
+    { t: 1200, type: 'Decision', tStart: 1100, tEnd: 1200, reason: 'action', char: '甲',
+      qSnap: [{ key: '甲', name: '甲', ready: true, reasons: [], qCdLeftSec: 0, resources: [] }], qSnapMs: 1100 },
+    { t: 1200, type: 'CommandStart', char: '甲', actionId: 'a2', index: 2, cmdIndex: 0, name: '甲q' },
+    { t: 2000, type: 'CommandEnd', char: '甲', actionId: 'a2', index: 2, cmdIndex: 0, tMs: 2000 },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲']), durationMs: 5000 });
+  const segs = tlV022DecSegs(axes, '甲');
+  if (segs.length !== 2) throw new Error(`2 个动作都应有决策段（含合成合并后应为 2 段），实际 ${segs.length}：${segs.map((s) => s.startMs + '-' + s.endMs).join(',')}`);
+  const first = segs[0], second = segs[1];
+  if (first.startMs !== 0 || first.endMs !== 125) throw new Error(`首段应为 0–125ms（开场处理并入 plain 决策），实际 ${first.startMs}-${first.endMs}`);
+  if (JSON.stringify(first.labelSegs) !== JSON.stringify(['决策'])) throw new Error('plain 决策标签应只有「决策」：' + JSON.stringify(first.labelSegs));
+  if (!tlV022Txt(first).includes('原因：普通动作')) throw new Error('plain 决策 tooltip 原因应为「普通动作」：\n' + tlV022Txt(first));
+  if (!tlV022Txt(first).includes('含开场处理')) throw new Error('第一个动作前的 plain 决策段应含「含开场处理」：\n' + tlV022Txt(first));
+  if (second.startMs !== 1100 || second.endMs !== 1200) throw new Error(`第 2 段应为 1100–1200ms，实际 ${second.startMs}-${second.endMs}`);
+  if (JSON.stringify(second.labelSegs) !== JSON.stringify(['决策'])) throw new Error('action 别名也应只显示「决策」标签');
+  if (tlV022Txt(second).includes('含开场处理')) throw new Error('只有第一个动作前的决策段才含开场处理');
+  // 「所有动作都有普通决策段」：每个 CommandStart 都有一段决策段紧挨着它结束
+  const cmds = tlV022RowSegs(axes, 'command', '甲').filter((s) => !(s.flags || []).includes('decision'));
+  if (cmds.length !== 2) throw new Error('命令段数量不对：' + cmds.length);
+  for (const c of cmds) {
+    if (!segs.some((d) => d.endMs === c.startMs)) throw new Error(`CommandStart ${c.startMs}ms 前没有紧挨着的决策段（C 口径要求每个动作都有普通决策段）`);
+  }
+  // 命令段优先：决策段不与命令段重叠
+  for (const d of segs) for (const c of cmds) {
+    if (d.startMs < c.endMs - 1 && d.endMs > c.startMs + 1) throw new Error(`决策段与命令段重叠：${d.startMs}-${d.endMs} vs ${c.startMs}-${c.endMs}`);
+  }
+  // 已有 plain 事件时不应再走“命令间隙合成”兜底
+  if (axes.diagnostics.some((d) => /合成 \d+ 个普通动作决策段/.test(String(d && d.text)))) {
+    throw new Error('已有 Decision 事件覆盖时不应再合成普通决策段');
+  }
+  return '2 个动作各 1 段决策（plain/action → 仅「决策」标签，首段 0–125 含开场处理、末段带 qSnap），无合成兜底';
+});
+
+check('v0.22 C②：没有 Decision 事件时按命令段间隙合成普通决策段（第一个动作前从 0 覆盖到 CommandStart）', () => {
+  // 只有 startup + 命令事件（模拟 sched 尚未补 plain / preAction 这类没有独立 Decision 的轮次）
+  const evs = [
+    { t: 31, type: 'Decision', tStart: 0, tEnd: 31, reason: 'startup', char: '甲' },
+    { t: 81, type: 'CommandStart', char: '甲', actionId: 'a1', index: 1, cmdIndex: 0, name: '甲e' },
+    { t: 1100, type: 'CommandEnd', char: '甲', actionId: 'a1', index: 1, cmdIndex: 0, tMs: 1100 },
+    { t: 1200, type: 'CommandStart', char: '甲', actionId: 'a2', index: 2, cmdIndex: 0, name: '甲q' },
+    { t: 2000, type: 'CommandEnd', char: '甲', actionId: 'a2', index: 2, cmdIndex: 0, tMs: 2000 },
+  ];
+  const axes = g('tlBuildAxes')(evs, { chars: tlV022Chars(['甲']), durationMs: 5000 });
+  const segs = tlV022DecSegs(axes, '甲');
+  const cmds = tlV022RowSegs(axes, 'command', '甲').filter((s) => !(s.flags || []).includes('decision'));
+  if (segs.length !== 2) throw new Error(`2 个动作应各合成 1 段决策，实际 ${segs.length}：${segs.map((s) => s.startMs + '-' + s.endMs).join(',')}`);
+  const first = segs[0];
+  if (first.startMs !== 0 || first.endMs !== 81) throw new Error(`首个动作前决策段应从 0 覆盖到第一个 CommandStart（81ms），实际 ${first.startMs}-${first.endMs}`);
+  if (!tlV022Txt(first).includes('含开场处理')) throw new Error('合成后的首段应含「含开场处理」：\n' + tlV022Txt(first));
+  if (!tlV022Txt(first).includes('按命令段间隙合成')) throw new Error('合成段 tooltip 应说明是按命令段间隙合成：\n' + tlV022Txt(first));
+  const second = segs[1];
+  if (second.startMs !== 1100 || second.endMs !== 1200) throw new Error(`第 2 段应为 1100–1200ms，实际 ${second.startMs}-${second.endMs}`);
+  for (const c of cmds) {
+    if (!segs.some((d) => d.endMs === c.startMs)) throw new Error(`CommandStart ${c.startMs}ms 前没有紧挨着的决策段`);
+  }
+  for (const d of segs) for (const c of cmds) {
+    if (d.startMs < c.endMs - 1 && d.endMs > c.startMs + 1) throw new Error(`决策段与命令段重叠：${d.startMs}-${d.endMs} vs ${c.startMs}-${c.endMs}`);
+  }
+  const synthDiag = axes.diagnostics.find((d) => /合成 \d+ 个普通动作决策段/.test(String(d && d.text)));
+  if (!synthDiag) throw new Error('合成普通决策段时应写一条 info 诊断');
+  if (!/合成 2 个/.test(synthDiag.text)) throw new Error('合成数量诊断不对：' + synthDiag.text);
+  return '2 个动作各合成 1 段决策（0–81 含开场处理 + 1100–1200），info 诊断「合成 2 个」';
+});
+
+check('CD 轴 R-H4 重置标记渲染对齐（轴聚合口径：flags=[reset]）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  try {
+    tl0._axes = {
+      durationMs: 120000,
+      rows: [{
+        lane: 'cd', char: '芙宁娜', charName: '芙宁娜', cat: 'E', segments: [
+          { startMs: 3000, endMs: 7000, labelSegs: ['E', '冷却 4.0s', ''], flags: ['reset'], cat: 'E' },
+        ],
+      }],
+    };
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const seg = wrap.querySelector('.tl-seg-cd.tl-seg-reset');
+    if (!seg) throw new Error('CD 重置段缺少 tl-seg-reset class');
+    if (!seg.getAttribute('title').includes('CD 已重置')) throw new Error('CD 重置段 tooltip 缺少「CD 已重置」翻译（会显示英文 reset）');
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    if (!css.includes('.tl-seg-reset')) throw new Error('index.html 缺少 .tl-seg-reset 样式');
+    return 'CD 重置标记 class / tooltip 翻译 / 样式已对齐';
+  } finally {
+    tlOf()._axes = savedAxes;
+    g('tlRenderChart')();
+  }
+});
+
+/* ---------------- 动作轴预览 P5：滚动保留 / 折叠快捷键 ---------------- */
+
+/** P5 用例用的合成轴：动作 / 指令 / 增益 / CD 行齐全，不跑真实模拟（避免 300ms 防抖与引擎开销） */
+function tlSynthP5Axes() {
+  const seg = (startMs, endMs, labelSegs) => ({ startMs, endMs, labelSegs, flags: [], tooltip: { title: labelSegs.join(' · '), lines: [] } });
+  return {
+    durationMs: 120000,
+    rows: [
+      { lane: 'action', char: '芙宁娜', charName: '芙宁娜', cat: '', segments: [seg(1000, 2000, ['E', '元素战技'])] },
+      { lane: 'command', char: '芙宁娜', charName: '芙宁娜', cat: '', segments: [seg(0, 3000, ['1', '开E'])] },
+      { lane: 'buff', char: '芙宁娜', charName: '芙宁娜', cat: '护盾', segments: [seg(1000, 4000, ['护盾', '试作金珀'])] },
+      { lane: 'buff', char: '芙宁娜', charName: '芙宁娜', cat: 'Q', segments: [seg(5000, 9000, ['Q', '万众瞩目'])] },
+      { lane: 'buff', char: '枫原万叶', charName: '枫原万叶', cat: '护盾', segments: [seg(1000, 4000, ['护盾', '玉璋护盾'])] },
+      { lane: 'cd', char: '芙宁娜', charName: '芙宁娜', cat: 'E', segments: [seg(1000, 5000, ['E'])] },
+      { lane: 'cd', char: '芙宁娜', charName: '芙宁娜', cat: 'Q', segments: [] },
+    ],
+  };
+}
+
+check('P5：时间轴横向 scrollLeft 跨局部重绘 / 整页重建 / 折叠保留', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedScroll = tl0._scrollLeft;
+  const savedTab = g('state').ui.tab;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0._axes = tlSynthP5Axes();
+    tl0.collapsed = {};
+    g('state').ui.tab = 'actions';           // 不在本页：renderTimelinePanel 不会自动排模拟
+    g('renderTimelinePanel')();
+    let scroller = dom.window.document.querySelector('#tlChartWrap .tl-scroll');
+    if (!scroller) throw new Error('渲染后找不到 #tlChartWrap .tl-scroll');
+    // ① 局部重绘（折叠 / 缩放 / 设置重算后重画结果区都会走到 tlRenderChart）
+    scroller.scrollLeft = 300;
+    g('tlRenderChart')();
+    scroller = dom.window.document.querySelector('#tlChartWrap .tl-scroll');
+    if (scroller.scrollLeft !== 300) throw new Error(`局部重绘后 scrollLeft=${scroller.scrollLeft}（应为 300）`);
+    if (tl0._scrollLeft !== 300) throw new Error(`_scrollLeft 没有记住（实际 ${tl0._scrollLeft}）`);
+    // ② 整页重建：renderTimelinePanel 会替换 #tlChartWrap，必须在 innerHTML 之前记录
+    scroller.scrollLeft = 420;
+    g('renderTimelinePanel')();
+    scroller = dom.window.document.querySelector('#tlChartWrap .tl-scroll');
+    if (scroller.scrollLeft !== 420) throw new Error(`整页重建后 scrollLeft=${scroller.scrollLeft}（应为 420）`);
+    // ③ 折叠单类后也保持
+    scroller.scrollLeft = 260;
+    g('tlToggleFold')('buff', '护盾');
+    scroller = dom.window.document.querySelector('#tlChartWrap .tl-scroll');
+    if (scroller.scrollLeft !== 260) throw new Error(`折叠后 scrollLeft=${scroller.scrollLeft}（应为 260）`);
+    // _scrollLeft 是内存字段：不参与 tlSimKey、不落盘
+    const key = g('tlSimKey')();
+    tl0._scrollLeft = 9999;
+    if (g('tlSimKey')() !== key) throw new Error('_scrollLeft 不应参与 tlSimKey（会触发重新模拟）');
+    g('saveTlSettings')(tl0);
+    const saved = JSON.parse(dom.localStorage.getItem(g('LS_TIMELINE')) || 'null');
+    if (!saved || Object.prototype.hasOwnProperty.call(saved, '_scrollLeft')) throw new Error('_scrollLeft 不应写进 LS_TIMELINE');
+    return '局部重绘 / 整页重建 / 折叠后位置保持；不参与 tlSimKey、不落盘';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._scrollLeft = savedScroll;
+    tl0.collapsed = savedCollapsed;
+    g('state').ui.tab = savedTab;
+    tlClearTimers();
+    g('renderTimelinePanel')();
+  }
+});
+
+check('P5：折叠快捷键 1 / 2 / Shift+数字 生效，且不重算模拟、不写策略草稿', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedTab = g('state').ui.tab;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  const savedActive = dom.document.activeElement;
+  try {
+    tl0._axes = tlSynthP5Axes();
+    tl0.collapsed = {};
+    g('state').ui.tab = 'actions';
+    g('renderTimelinePanel')();
+    g('state').ui.tab = 'timeline';          // 快捷键要求「时间轴页激活」；不再渲染，避免自动排模拟
+    dom.document.activeElement = null;
+    const beforeDraft = dom.localStorage.getItem(g('LS_DRAFT'));
+    const beforeJson = g('JSON.stringify(buildJson())');
+    const beforeSimTimer = g('app')._tlSimTimer;
+    const beforeSaveTimer = g('app')._saveTimer;
+    const beforeSimKey = tl0._simKey;
+    // 计数器：快捷键绝不能触发 tlSimulate 重算
+    g('__p5Sim = 0; const __p5Sim0 = tlSimulate; tlSimulate = function () { __p5Sim++; return __p5Sim0.apply(null, arguments); };');
+    const fire = (ev) => dom.window.document.dispatch('keydown', ev);
+    let prevented = false;
+    fire({ key: '1', code: 'Digit1', preventDefault() { prevented = true; } });
+    if (!prevented) throw new Error('命中快捷键时应 preventDefault');
+    if (tl0.collapsed.buff !== true) throw new Error('按 1 后增益轴应整体折叠');
+    fire({ key: '1', code: 'Digit1' });
+    if (tl0.collapsed.buff !== false) throw new Error('再按 1 应整体展开增益轴');
+    fire({ key: '2', code: 'Digit2' });
+    if (tl0.collapsed.cd !== true) throw new Error('按 2 后 CD 轴应整体折叠');
+    // Shift+数字：按 axes.rows 里 buff / cd 类别的出现顺序（去重）→ 1=增益·护盾、2=增益·Q、3=CD·E
+    fire({ key: '2', code: 'Digit2', shiftKey: true });
+    if (tl0.collapsed['buff:Q'] !== true) throw new Error('Shift+2 应折叠第 2 个类别（增益·Q）');
+    fire({ key: '#', code: 'Digit3', shiftKey: true });      // Shift 后 key 是符号时也能解析成数字 3
+    if (tl0.collapsed['cd:E'] !== true) throw new Error('Shift+3 应折叠第 3 个类别（CD·E）');
+    fire({ key: '1', code: 'Digit1', shiftKey: true });
+    if (tl0.collapsed['buff:护盾'] !== true) throw new Error('Shift+1 应折叠第 1 个类别（增益·护盾）');
+    // 没有第 9 个类别：忽略，且不 preventDefault
+    prevented = false;
+    fire({ key: '9', code: 'Digit9', shiftKey: true, preventDefault() { prevented = true; } });
+    if (prevented) throw new Error('没有对应类别时不应 preventDefault');
+    if (Object.keys(tl0.collapsed).length !== 5) throw new Error('没有对应类别时不应改动折叠状态：' + JSON.stringify(tl0.collapsed));
+    if (g('__p5Sim') !== 0) throw new Error('折叠快捷键不应重算模拟');
+    if (g('app')._tlSimTimer !== beforeSimTimer) throw new Error('折叠快捷键不应排模拟定时器');
+    if (tl0._simKey !== beforeSimKey) throw new Error('折叠快捷键不应改 _simKey');
+    if (g('app')._saveTimer !== beforeSaveTimer) throw new Error('折叠快捷键不应排策略自动保存');
+    if (g('JSON.stringify(buildJson())') !== beforeJson) throw new Error('折叠快捷键不应改动策略模型');
+    if (dom.localStorage.getItem(g('LS_DRAFT')) !== beforeDraft) throw new Error('折叠快捷键不应写策略草稿');
+    // 命中后局部重绘：折叠 chip 的 on 状态跟着变（收起 → 没有 on；展开 → 有 on）
+    const chip = dom.window.document.querySelector('#tlChipBuff');
+    if (!chip) throw new Error('找不到增益轴折叠 chip');
+    const wantOn = !tl0.collapsed.buff;
+    if (chip.className.includes('on') !== wantOn) throw new Error(`增益轴 chip 状态与 collapsed.buff 不一致（collapsed=${tl0.collapsed.buff}）`);
+    return '1 / 2 / Shift+1..3 生效，Shift+9 忽略；不重算、不写草稿';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.collapsed = savedCollapsed;
+    g('state').ui.tab = savedTab;
+    dom.document.activeElement = savedActive;
+    try { g('tlSimulate = __p5Sim0;'); } catch (e) { /* 没来得及包装 */ }
+    tlClearTimers();
+    g('renderTimelinePanel')();
+  }
+});
+
+check('P5：输入框聚焦 / 不在时间轴页时折叠快捷键不触发', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedTab = g('state').ui.tab;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  const savedActive = dom.document.activeElement;
+  try {
+    tl0._axes = tlSynthP5Axes();
+    tl0.collapsed = {};
+    g('state').ui.tab = 'actions';
+    g('renderTimelinePanel')();
+    const seed = dom.window.document.querySelector('#paneTimeline [data-kind="tl"][data-field="seed"]');
+    if (!seed) throw new Error('找不到时间轴设置里的 seed 输入框');
+    // 输入框聚焦：普通数字 / Shift+数字都不抢，也不 preventDefault
+    seed.focus();
+    let prevented = false;
+    seed.dispatch('keydown', { key: '1', code: 'Digit1', preventDefault() { prevented = true; } });
+    if (prevented) throw new Error('输入框聚焦时不应 preventDefault');
+    if (tl0.collapsed.buff) throw new Error('输入框聚焦时按 1 不应折叠增益轴');
+    seed.dispatch('keydown', { key: '1', code: 'Digit1', shiftKey: true });
+    if (Object.keys(tl0.collapsed).length) throw new Error('输入框聚焦时 Shift+1 不应折叠单类');
+    // 焦点在文本域 / 下拉 / contenteditable 里同样不触发
+    seed.blur();
+    const fake = dom.window.document.createElement('div');
+    const cases = [
+      ['TEXTAREA', '文本域'],
+      ['SELECT', '下拉'],
+    ];
+    for (const [tag, name] of cases) {
+      const el = dom.window.document.createElement(tag);
+      el.focus();
+      el.dispatch('keydown', { key: '1', code: 'Digit1' });
+      if (Object.keys(tl0.collapsed).length) throw new Error(`${name}聚焦时按 1 不应折叠`);
+    }
+    const ce = dom.window.document.createElement('div');
+    ce.setAttribute('contenteditable', 'true');
+    ce.focus();
+    ce.dispatch('keydown', { key: '1', code: 'Digit1' });
+    if (Object.keys(tl0.collapsed).length) throw new Error('contenteditable 聚焦时按 1 不应折叠');
+    // 不在时间轴页：即使焦点不在输入框也不触发
+    dom.document.activeElement = null;
+    g('state').ui.tab = 'actions';
+    prevented = false;
+    dom.window.document.dispatch('keydown', { key: '1', code: 'Digit1', preventDefault() { prevented = true; } });
+    if (prevented) throw new Error('不在时间轴页时不应 preventDefault');
+    if (Object.keys(tl0.collapsed).length) throw new Error('不在时间轴页时快捷键不应生效');
+    return '输入框 / 文本域 / 下拉 / contenteditable 聚焦与非本页均不触发';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.collapsed = savedCollapsed;
+    g('state').ui.tab = savedTab;
+    dom.document.activeElement = savedActive;
+    tlClearTimers();
+    g('renderTimelinePanel')();
+  }
+});
+
+/* ---------------- 动作轴预览 v0.12：Q51 / R-U5 动作轴 hitmark 竖线 ---------------- */
+
+/**
+ * Q51 用例用的合成轴：动作段带 hitmarks；另有一段没有 hitmarks 的动作段、一段虚拟受击段，
+ * 并刻意在指令 / CD 段上也塞 hitmarks —— 用来验证「非动作轴、虚拟段即便带了 hitmarks 也不画竖线」。
+ * Q57 起增益轴也会渲染竖线（.tl-hmline-fx），所以增益段的 hitmarks 由第 2 个参数控制：
+ * 不传 = 增益段没有 hitmarks（保持 Q51 动作轴用例的竖线数量不变）。
+ * @param {Array|null} hitmarks 动作段 1 的 hitmarks；null = 动作轴没有 hitmarks
+ * @param {Array|null} buffHitmarks 增益段（1000–4000ms）的 hitmarks（Q57 效果自身命中）
+ */
+function tlSynthV012Axes(hitmarks, buffHitmarks) {
+  const seg = (startMs, endMs, labelSegs, extra) => Object.assign({
+    startMs, endMs, labelSegs, flags: [], tooltip: { title: labelSegs.join(' · '), lines: [] },
+  }, extra || {});
+  // 非动作轴 / 虚拟段上的假 hitmarks：渲染层必须忽略（指令 / CD / 虚拟段）；增益段按 Q57 单独传
+  const fakeHm = [{ tMs: 1500, frame: 90, projectile: false, ability: 'fake' }];
+  return {
+    durationMs: 120000,
+    rows: [
+      { lane: 'action', char: '芙宁娜', charName: '芙宁娜', cat: '', segments: [
+        seg(1000, 3000, ['E', '元素战技'], hitmarks ? { hitmarks } : null),
+        seg(4000, 6000, ['Q', '万众瞩目']),   // 没有 hitmarks 的动作段：不应出现竖线
+        seg(7000, 8000, ['（虚拟）受击', '重受击'], { flags: ['hitstun', 'heavy'], hitmarks: fakeHm }),
+      ] },
+      { lane: 'command', char: '芙宁娜', charName: '芙宁娜', cat: '', segments: [seg(0, 3000, ['1', '开E'], { hitmarks: fakeHm })] },
+      { lane: 'buff', char: '芙宁娜', charName: '芙宁娜', cat: '护盾', segments: [seg(1000, 4000, ['护盾', '试作金珀'], buffHitmarks ? { hitmarks: buffHitmarks, flags: ['fxhit'] } : null)] },
+      { lane: 'cd', char: '芙宁娜', charName: '芙宁娜', cat: 'E', segments: [seg(1000, 5000, ['E'], { hitmarks: fakeHm })] },
+    ],
+  };
+}
+/** 动作段（1000–3000ms，段宽 2000ms）里的 3 个 hitmark：left 应为 12.5% / 50% / 95% */
+const TL_V012_HITMARKS = [
+  { tMs: 1250, frame: 75, projectile: false, ability: 'Elemental Skill' },
+  { tMs: 2000, frame: 120, projectile: true, ability: 'Elemental Skill' },   // 投射物：tMs 是发射帧
+  { tMs: 2900, frame: 174, projectile: false, ability: 'Elemental Skill' },
+];
+/**
+ * Q57：增益段（1000–4000ms，段宽 3000ms）里的效果自身命中 hitmarks：
+ * 第 1 条与第 2 条同 (tMs, frame) —— 渲染层只画一根（同帧去重），tooltip 用 ×N 表达次数。
+ * 去重后 2 根，left 应为 (2000−1000)/3000 = 33.33%、(3250−1000)/3000 = 75.00%。
+ */
+const TL_V015_FX_HITMARKS = [
+  { tMs: 2000, frame: 120, projectile: false, ability: 'Elemental Skill' },
+  { tMs: 2000, frame: 120, projectile: false, ability: 'Elemental Skill' },
+  { tMs: 3250, frame: 195, projectile: false, ability: 'Elemental Skill' },
+];
+
+check('Q51/R-U5：动作段 seg.hitmarks → 等量 .tl-hmline，left 为相对段宽的百分比（data-t / data-frame）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS);
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const segs = wrap.querySelectorAll('.tl-seg-action');
+    if (segs.length !== 3) throw new Error(`动作轴段应有 3 个（E / Q / 虚拟受击），实际 ${segs.length}`);
+    const seg = segs[0];
+    const lines = wrap.querySelectorAll('.tl-hmline');
+    if (lines.length !== TL_V012_HITMARKS.length) {
+      throw new Error(`hitmark 竖线数量应为 ${TL_V012_HITMARKS.length}，实际 ${lines.length}`);
+    }
+    // left 百分比 = (tMs − startMs) / (endMs − startMs)：12.5% / 50% / 95%（相对段宽，缩放无需重算）
+    const want = [['1250', '75', 'left:12.50%'], ['2000', '120', 'left:50.00%'], ['2900', '174', 'left:95.00%']];
+    lines.forEach((ln, i) => {
+      if (ln.tagName !== 'I') throw new Error(`第 ${i + 1} 条 hitmark 竖线应为 <i> 元素，实际 ${ln.tagName}`);
+      if (ln.parentNode !== seg) throw new Error(`第 ${i + 1} 条 hitmark 竖线没有画在动作段内`);
+      if (ln.getAttribute('data-t') !== want[i][0]) throw new Error(`第 ${i + 1} 条 data-t 应为 ${want[i][0]}，实际 ${ln.getAttribute('data-t')}`);
+      if (ln.getAttribute('data-frame') !== want[i][1]) throw new Error(`第 ${i + 1} 条 data-frame 应为 ${want[i][1]}，实际 ${ln.getAttribute('data-frame')}`);
+      const style = ln.getAttribute('style') || '';
+      if (!style.includes(want[i][2])) throw new Error(`第 ${i + 1} 条 left 应为 ${want[i][2]}，实际 ${style}`);
+    });
+    return `3 条 .tl-hmline：left 12.50% / 50.00% / 95.00%，data-t / data-frame 与 hitmarks 一致`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q51/R-U5：段文字在 .tl-seg-txt 里且 z-index 高于 .tl-hmline；竖线品红 + 白 halo + pointer-events:none', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    // 10× → 段宽 2000ms = 240px > 120px，两段文字都会显示（能断言文字确实被保留）
+    tl0.zoom = 10;
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS);
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const seg = wrap.querySelectorAll('.tl-seg-action')[0];
+    if (!seg) throw new Error('缺少动作轴段');
+    const txt = seg.querySelector('.tl-seg-txt');
+    if (!txt) throw new Error('有 hitmarks 的动作段应把文字放进 .tl-seg-txt');
+    if (txt.textContent !== 'E · 元素战技') throw new Error('段文字应在 .tl-seg-txt 里完整保留，实际：' + JSON.stringify(txt.textContent));
+    if (seg.textContent !== 'E · 元素战技') throw new Error('段文字被竖线容器吞掉了：' + JSON.stringify(seg.textContent));
+    const lines = seg.querySelectorAll('.tl-hmline');
+    if (lines.length !== 3) throw new Error(`段内应有 3 条竖线，实际 ${lines.length}`);
+    // DOM 顺序：竖线在前、文字容器在后（竖线是文字的下层背景元素）
+    const kids = seg.children.filter(c => c.tagName !== '#TEXT');
+    if (kids.length !== 4) throw new Error(`段内应有 3 条竖线 + 1 个文字容器，实际 ${kids.length} 个子元素`);
+    for (let i = 0; i < 3; i++) {
+      if (kids[i].tagName !== 'I' || !kids[i].classList.contains('tl-hmline')) throw new Error(`第 ${i + 1} 个子元素应为 .tl-hmline 竖线`);
+    }
+    if (!kids[3].classList.contains('tl-seg-txt')) throw new Error('最后 1 个子元素应为 .tl-seg-txt 文字容器');
+    // 样式约束（查 index.html 的 CSS 文本，不做真实样式计算）
+    const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+    const hmDecl = tlCssBlock(css, '.tl-hmline');
+    const txtDecl = tlCssBlock(css, '.tl-seg-txt');
+    if (!hmDecl) throw new Error('index.html 缺少 .tl-hmline 样式');
+    if (!txtDecl) throw new Error('index.html 缺少 .tl-seg-txt 样式');
+    if (!/#ff2bd6/i.test(hmDecl)) throw new Error('.tl-hmline 应使用高饱和品红 #ff2bd6');
+    if (!/pointer-events\s*:\s*none/.test(hmDecl)) throw new Error('.tl-hmline 应设 pointer-events:none（不拦截鼠标）');
+    if (!/position\s*:\s*absolute/.test(hmDecl)) throw new Error('.tl-hmline 应绝对定位');
+    if (!/top\s*:\s*0/.test(hmDecl) || !/bottom\s*:\s*0/.test(hmDecl)) throw new Error('.tl-hmline 应用 top:0 / bottom:0 撑满段高');
+    if (!/box-shadow\s*:[^;}]*rgba\(255\s*,\s*255\s*,\s*255/.test(hmDecl)) throw new Error('.tl-hmline 应有白色 halo（box-shadow rgba(255,255,255,…)）');
+    const hw = Number((hmDecl.match(/width\s*:\s*([\d.]+)px/) || [])[1]);
+    if (!(hw >= 1 && hw <= 2)) throw new Error('.tl-hmline 宽度应为 1–2px，实际 ' + hw);
+    const zHm = Number((hmDecl.match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+    const zTxt = Number((txtDecl.match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+    if (!Number.isFinite(zHm) || !Number.isFinite(zTxt) || !(zTxt > zHm)) {
+      throw new Error(`.tl-seg-txt 的 z-index（${zTxt}）应高于 .tl-hmline（${zHm}），保证竖线不盖住文字`);
+    }
+    if (!/position\s*:\s*relative/.test(txtDecl)) throw new Error('.tl-seg-txt 应为 position:relative（z-index 生效的前提）');
+    return '文字在 .tl-seg-txt 且 z-index 更高；竖线 2px 品红 + 白 halo + pointer-events:none';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q51/R-U5：缩放后 .tl-hmline 数量 / 顺序 / 节点与段 DOM 都不变，文字不丢', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS);
+    g('tlRenderChart')();
+    let wrap = dom.window.$('tlChartWrap');
+    const seg0 = wrap.querySelectorAll('.tl-seg-action')[0];
+    const lines0 = wrap.querySelectorAll('.tl-hmline');
+    if (lines0.length !== 3) throw new Error(`缩放前应有 3 条竖线，实际 ${lines0.length}`);
+    const ts0 = lines0.map(l => l.getAttribute('data-t'));
+    const styles0 = lines0.map(l => l.getAttribute('style'));
+    // 放大 10×：段宽 24px → 240px，文字从空变成两段；竖线按百分比定位，不应重算 / 重建
+    g('tlSetZoom')(10);
+    wrap = dom.window.$('tlChartWrap');
+    const seg1 = wrap.querySelectorAll('.tl-seg-action')[0];
+    if (seg1 !== seg0) throw new Error('缩放不应重建段 DOM（段节点引用变化了）');
+    const lines1 = wrap.querySelectorAll('.tl-hmline');
+    if (lines1.length !== lines0.length) throw new Error(`缩放后竖线数量应从 3 保持 3，实际 ${lines1.length}`);
+    lines1.forEach((ln, i) => {
+      if (ln !== lines0[i]) throw new Error(`缩放后第 ${i + 1} 条竖线节点被重建了`);
+      if (ln.getAttribute('data-t') !== ts0[i]) throw new Error(`缩放后第 ${i + 1} 条竖线顺序 / 时间变了`);
+      if ((ln.getAttribute('style') || '') !== styles0[i]) throw new Error('竖线用百分比定位，缩放后 left 不应被重算');
+    });
+    const txt1 = seg1.querySelector('.tl-seg-txt');
+    if (!txt1) throw new Error('缩放后 .tl-seg-txt 丢失（tlApplyZoom 不应清掉竖线 / 文字容器）');
+    if (txt1.textContent !== 'E · 元素战技') throw new Error('放大后文字应更新为宽段的两段命名，实际：' + JSON.stringify(txt1.textContent));
+    // 缩回 1×：段宽 24px < 40px → 文字为空，但竖线 / 文字容器必须仍在
+    g('tlSetZoom')(1);
+    wrap = dom.window.$('tlChartWrap');
+    const seg2 = wrap.querySelectorAll('.tl-seg-action')[0];
+    if (seg2 !== seg0) throw new Error('缩小不应重建段 DOM（段节点引用变化了）');
+    if (wrap.querySelectorAll('.tl-hmline').length !== 3) throw new Error('缩小后竖线数量应保持 3');
+    const txt2 = seg2.querySelector('.tl-seg-txt');
+    if (!txt2) throw new Error('缩小后 .tl-seg-txt 丢失');
+    if (txt2.textContent !== '') throw new Error('窄段文字应为空，实际：' + JSON.stringify(txt2.textContent));
+    return '缩放前后竖线节点 / 数量 / 顺序 / left 均不变；段 DOM 未重建；文字随宽度更新不丢';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q51/Q57：指令 / CD 段及虚拟受击段不渲染竖线；增益段带 hitmarks 时渲染 .tl-hmline-fx（不带则只有动作轴竖线）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 10;
+    // ① 增益段没有 hitmarks（Q51 旧口径）：全图只有动作段的 3 条 .tl-hmline，没有任何 .tl-hmline-fx
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS);
+    g('tlRenderChart')();
+    let wrap = dom.window.$('tlChartWrap');
+    let all = wrap.querySelectorAll('.tl-hmline');
+    if (all.length !== 3) throw new Error(`全图竖线应只有真实动作段的 3 条（指令 / CD / 虚拟段的 hitmarks 必须忽略），实际 ${all.length}`);
+    if (wrap.querySelectorAll('.tl-hmline-fx').length !== 0) throw new Error('增益段没有 hitmarks 时不应有 .tl-hmline-fx');
+    for (const ln of all) {
+      if (!ln.parentNode.classList.contains('tl-seg-action')) throw new Error('竖线画到了非动作轴段上');
+      if (ln.parentNode.classList.contains('tl-seg-hitstun')) throw new Error('虚拟受击段不应画 hitmark 竖线');
+    }
+    for (const sel of ['.tl-seg-command', '.tl-seg-cd']) {
+      const segs = wrap.querySelectorAll(sel);
+      if (!segs.length) throw new Error(`用例前提不成立：缺少 ${sel} 段`);
+      for (const s of segs) {
+        if (s.querySelector('.tl-hmline')) throw new Error(`${sel} 段不应渲染 .tl-hmline（指令 / CD 轴没有 hitmark）`);
+      }
+    }
+    const stun = wrap.querySelector('.tl-seg-hitstun');
+    if (!stun) throw new Error('用例前提不成立：缺少虚拟受击段');
+    if (stun.querySelector('.tl-hmline')) throw new Error('虚拟受击段不应渲染 .tl-hmline');
+    // ② 增益段带 hitmarks（Q57）：动作轴 3 条 + 增益轴去重后 2 条 = 5 条 .tl-hmline；其中 2 条带 .tl-hmline-fx
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS, TL_V015_FX_HITMARKS);
+    g('tlRenderChart')();
+    wrap = dom.window.$('tlChartWrap');
+    all = wrap.querySelectorAll('.tl-hmline');
+    const fx = wrap.querySelectorAll('.tl-hmline-fx');
+    if (fx.length !== 2) throw new Error(`增益段 3 条 hitmark 同帧去重后应画 2 条 .tl-hmline-fx，实际 ${fx.length}`);
+    if (all.length !== 5) throw new Error(`全图竖线应为动作 3 + 增益 2 = 5，实际 ${all.length}`);
+    for (const ln of fx) {
+      if (!ln.parentNode.classList.contains('tl-seg-buff')) throw new Error('.tl-hmline-fx 应画在增益轴段内');
+      if (!ln.classList.contains('tl-hmline')) throw new Error('.tl-hmline-fx 必须同时带 .tl-hmline（继承几何 / pointer-events / z-index）');
+    }
+    // 指令 / CD / 虚拟段的 hitmarks 仍然忽略（即使同一张图里增益段已经画了）
+    for (const sel of ['.tl-seg-command', '.tl-seg-cd']) {
+      for (const s of wrap.querySelectorAll(sel)) {
+        if (s.querySelector('.tl-hmline')) throw new Error(`${sel} 段不应渲染竖线（指令 / CD 轴没有 hitmark）`);
+      }
+    }
+    const stun2 = wrap.querySelector('.tl-seg-hitstun');
+    if (!stun2 || stun2.querySelector('.tl-hmline')) throw new Error('虚拟受击段仍不应渲染竖线');
+    return '指令 / CD / 虚拟受击段均无竖线；增益段无数据时无 .tl-hmline-fx，有数据时画出 2 条（同帧去重）';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q51/R-U5：没有 hitmarks 的动作段不渲染 .tl-hmline，也不留空竖线容器', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 10;
+    // ① 同一行里另一个动作段（4000–6000ms，Q）没有 hitmarks → 不画线，文字正常
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS);
+    g('tlRenderChart')();
+    let wrap = dom.window.$('tlChartWrap');
+    let actionSegs = wrap.querySelectorAll('.tl-seg-action');
+    const noHm = actionSegs[1];
+    if (!noHm) throw new Error('用例前提不成立：缺少第二个动作段');
+    if (noHm.querySelector('.tl-hmline')) throw new Error('没有 hitmarks 的动作段不应渲染竖线');
+    if (noHm.textContent !== 'Q · 万众瞩目') throw new Error('没有 hitmarks 的动作段文字仍应正常渲染，实际：' + JSON.stringify(noHm.textContent));
+    if (wrap.querySelectorAll('.tl-hmline').length !== 3) throw new Error('有 / 无 hitmarks 的段混排时，竖线数应只等于有 hitmarks 段的数量');
+    // ② 整张图都没有 hitmarks → 一条竖线也不应出现
+    tl0._axes = tlSynthV012Axes(null);
+    g('tlRenderChart')();
+    wrap = dom.window.$('tlChartWrap');
+    actionSegs = wrap.querySelectorAll('.tl-seg-action');
+    if (actionSegs.length !== 3) throw new Error(`整图无 hitmarks 时动作段仍应有 3 个，实际 ${actionSegs.length}`);
+    if (wrap.querySelectorAll('.tl-hmline').length !== 0) throw new Error('没有任何 hitmarks 时不应渲染 .tl-hmline');
+    for (const s of actionSegs) {
+      if (s.querySelector('.tl-hmline')) throw new Error('没有 hitmarks 的动作段内部不应有竖线子元素');
+    }
+    return '无 hitmarks 的动作段（含混排 / 整图）均不渲染竖线，文字照常显示';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+/* ---------------- 动作轴预览 v0.15：Q57 增益轴效果自身命中竖线 ---------------- */
+
+check('Q57：增益轴 .tl-hmline-fx 数量 = 同帧去重后的 hitmark 数；left / data-t / data-frame 与动作轴同一套几何；段文字在 .tl-seg-txt', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 10;   // 增益段 3000ms → 360px，足够显示「护盾 · 试作金珀」两段文字
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS, TL_V015_FX_HITMARKS);
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const buffSegs = wrap.querySelectorAll('.tl-seg-buff');
+    if (buffSegs.length !== 1) throw new Error(`增益轴段应有 1 个，实际 ${buffSegs.length}`);
+    const seg = buffSegs[0];
+    const fx = [...seg.querySelectorAll('.tl-hmline-fx')];
+    // 3 条 hitmark 里第 1 / 2 条同 (tMs, frame) → 只画 2 根
+    if (fx.length !== 2) throw new Error(`同帧去重后应画 2 条 .tl-hmline-fx，实际 ${fx.length}`);
+    const want = [
+      ['2000', '120', 'left:33.33%'],
+      ['3250', '195', 'left:75.00%'],
+    ];
+    fx.forEach((ln, i) => {
+      if (ln.tagName !== 'I') throw new Error(`第 ${i + 1} 条效果命中竖线应为 <i>，实际 ${ln.tagName}`);
+      if (ln.parentNode !== seg) throw new Error(`第 ${i + 1} 条效果命中竖线没有画在增益段内`);
+      if (!ln.classList.contains('tl-hmline')) throw new Error('.tl-hmline-fx 必须同时带 .tl-hmline（复用动作轴几何 / z-index / pointer-events）');
+      if (ln.getAttribute('data-t') !== want[i][0]) throw new Error(`第 ${i + 1} 条 data-t 应为 ${want[i][0]}，实际 ${ln.getAttribute('data-t')}`);
+      if (ln.getAttribute('data-frame') !== want[i][1]) throw new Error(`第 ${i + 1} 条 data-frame 应为 ${want[i][1]}，实际 ${ln.getAttribute('data-frame')}`);
+      const style = ln.getAttribute('style') || '';
+      if (!style.includes(want[i][2])) throw new Error(`第 ${i + 1} 条 left 应为 ${want[i][2]}（相对段宽百分比），实际 ${style}`);
+    });
+    // DOM 顺序：竖线在前、文字容器在后（与动作轴一致，竖线是文字下层背景）
+    const kids = seg.children.filter(c => c.tagName !== '#TEXT');
+    if (kids.length !== 3) throw new Error(`增益段内应有 2 条竖线 + 1 个文字容器，实际 ${kids.length} 个子元素`);
+    for (let i = 0; i < 2; i++) {
+      if (kids[i].tagName !== 'I' || !kids[i].classList.contains('tl-hmline-fx')) throw new Error(`第 ${i + 1} 个子元素应为 .tl-hmline-fx 竖线`);
+    }
+    if (!kids[2].classList.contains('tl-seg-txt')) throw new Error('最后 1 个子元素应为 .tl-seg-txt 文字容器');
+    const txt = seg.querySelector('.tl-seg-txt');
+    if (!txt) throw new Error('有 hitmarks 的增益段应把文字放进 .tl-seg-txt');
+    if (txt.textContent !== '护盾 · 试作金珀') throw new Error('增益段文字应在 .tl-seg-txt 里完整保留，实际：' + JSON.stringify(txt.textContent));
+    if (seg.textContent !== '护盾 · 试作金珀') throw new Error('增益段文字被竖线容器吞掉了：' + JSON.stringify(seg.textContent));
+    // 动作轴竖线不受影响：3 条且都不带 .tl-hmline-fx
+    const actionLines = [...wrap.querySelectorAll('.tl-seg-action .tl-hmline')];
+    if (actionLines.length !== 3) throw new Error(`动作轴竖线应保持 3 条，实际 ${actionLines.length}`);
+    for (const ln of actionLines) if (ln.classList.contains('tl-hmline-fx')) throw new Error('动作轴竖线不应带 .tl-hmline-fx（橙色仅用于增益轴效果命中）');
+    return '增益段 3 条 hitmark 同帧去重后 2 条 .tl-hmline-fx：left 33.33% / 75.00%，data-t/data-frame 齐全；文字在 .tl-seg-txt';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q57：.tl-hmline-fx 为橙色 + 白 halo（与动作命中品红区分）；继承 .tl-hmline 的 pointer-events:none / z-index 低于文字', () => {
+  const css = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+  const hmDecl = tlCssBlock(css, '.tl-hmline');
+  const fxDecl = tlCssBlock(css, '.tl-hmline-fx');
+  const txtDecl = tlCssBlock(css, '.tl-seg-txt');
+  if (!hmDecl) throw new Error('index.html 缺少 .tl-hmline 样式');
+  if (!fxDecl) throw new Error('index.html 缺少 .tl-hmline-fx 样式（Q57）');
+  if (!txtDecl) throw new Error('index.html 缺少 .tl-seg-txt 样式');
+  if (!/#ff9f1c/i.test(fxDecl)) throw new Error('.tl-hmline-fx 应使用橙色系 #ff9f1c（与动作命中的 #ff2bd6 区分）');
+  if (!/box-shadow\s*:[^;}]*rgba\(255\s*,\s*255\s*,\s*255/.test(fxDecl)) throw new Error('.tl-hmline-fx 应有白色 halo（box-shadow rgba(255,255,255,…)）');
+  // 不重复声明几何：宽度 / 定位 / z-index / pointer-events 全部继承 .tl-hmline（元素本身就同时带两个 class）
+  if (/z-index\s*:/.test(fxDecl)) throw new Error('.tl-hmline-fx 不应另行覆盖 z-index（继承 .tl-hmline 的 z-index:1）');
+  if (!/pointer-events\s*:\s*none/.test(hmDecl)) throw new Error('.tl-hmline 应设 pointer-events:none（.tl-hmline-fx 继承它，不拦截鼠标）');
+  if (!/position\s*:\s*absolute/.test(hmDecl)) throw new Error('.tl-hmline 应绝对定位');
+  const zHm = Number((hmDecl.match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+  const zTxt = Number((txtDecl.match(/z-index\s*:\s*(-?\d+)/) || [])[1]);
+  if (!Number.isFinite(zHm) || !Number.isFinite(zTxt) || !(zTxt > zHm)) {
+    throw new Error(`.tl-seg-txt 的 z-index（${zTxt}）应高于 .tl-hmline（${zHm}）：增益轴竖线同样必须在文字下层`);
+  }
+  return '.tl-hmline-fx：橙色 #ff9f1c + 白 halo；pointer-events:none / z-index:1 继承 .tl-hmline，文字 z-index 更高';
+});
+
+check('Q57：缩放后 .tl-hmline-fx 数量 / 节点 / left 均不变（百分比定位，不重建段 DOM），文字随段宽更新', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = tlSynthV012Axes(TL_V012_HITMARKS, TL_V015_FX_HITMARKS);
+    g('tlRenderChart')();
+    let wrap = dom.window.$('tlChartWrap');
+    const seg0 = wrap.querySelector('.tl-seg-buff');
+    const fx0 = [...wrap.querySelectorAll('.tl-hmline-fx')];
+    if (fx0.length !== 2) throw new Error(`缩放前应有 2 条 .tl-hmline-fx，实际 ${fx0.length}`);
+    const ts0 = fx0.map(l => l.getAttribute('data-t'));
+    const styles0 = fx0.map(l => l.getAttribute('style'));
+    // 放大 10×：增益段宽 36px → 360px，文字从空变成「护盾 · 试作金珀」
+    g('tlSetZoom')(10);
+    wrap = dom.window.$('tlChartWrap');
+    const seg1 = wrap.querySelector('.tl-seg-buff');
+    if (seg1 !== seg0) throw new Error('缩放不应重建增益段 DOM（段节点引用变化了）');
+    const fx1 = [...wrap.querySelectorAll('.tl-hmline-fx')];
+    if (fx1.length !== fx0.length) throw new Error(`缩放后 .tl-hmline-fx 数量应保持 ${fx0.length}，实际 ${fx1.length}`);
+    fx1.forEach((ln, i) => {
+      if (ln !== fx0[i]) throw new Error(`缩放后第 ${i + 1} 条 .tl-hmline-fx 节点被重建了`);
+      if (ln.getAttribute('data-t') !== ts0[i]) throw new Error(`缩放后第 ${i + 1} 条 .tl-hmline-fx 顺序 / 时间变了`);
+      if ((ln.getAttribute('style') || '') !== styles0[i]) throw new Error('.tl-hmline-fx 用百分比定位，缩放后 left 不应被重算');
+    });
+    const txt1 = seg1.querySelector('.tl-seg-txt');
+    if (!txt1) throw new Error('缩放后增益段 .tl-seg-txt 丢失（tlApplyZoom 不应清掉竖线 / 文字容器）');
+    if (txt1.textContent !== '护盾 · 试作金珀') throw new Error('放大后增益段文字应更新为两段命名，实际：' + JSON.stringify(txt1.textContent));
+    // 缩回 1×
+    g('tlSetZoom')(1);
+    wrap = dom.window.$('tlChartWrap');
+    const seg2 = wrap.querySelector('.tl-seg-buff');
+    if (seg2 !== seg0) throw new Error('缩小不应重建增益段 DOM');
+    const fx2 = [...wrap.querySelectorAll('.tl-hmline-fx')];
+    if (fx2.length !== 2) throw new Error('缩小后 .tl-hmline-fx 数量应保持 2');
+    if (fx2.some((ln, i) => ln !== fx0[i])) throw new Error('缩小后 .tl-hmline-fx 节点被重建了');
+    return '缩放前后 .tl-hmline-fx 节点 / 数量 / 顺序 / left 均不变；增益段 DOM 未重建；文字随宽度更新不丢';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+check('Q57：摘要增加「效果命中」项，取 axes.summary.effectHitCount，紧跟在「命中」之后', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    tl0._result = null;   // 只用轴摘要（引擎摘要没有 effectHitCount）
+    tl0._axes = {
+      durationMs: 60000,
+      summary: { actionCount: 1, hitCount: 7, effectHitCount: 12, effectHitSegmentCount: 3 },
+      rows: [],
+    };
+    g('tlRenderSummary')();
+    const html = dom.window.$('tlSummary').innerHTML;
+    if (!/效果命中<\/span>\s*<b>12<\/b>/.test(html)) throw new Error('摘要应显示「效果命中 12」，实际：' + html.slice(0, 600));
+    const iHit = html.indexOf('>命中</span>');
+    const iEff = html.indexOf('>效果命中</span>');
+    if (iHit < 0 || iEff < 0) throw new Error('摘要缺少「命中」或「效果命中」项：' + html.slice(0, 600));
+    if (!(iEff > iHit)) throw new Error('「效果命中」应紧跟在「命中」之后（先命中后效果命中）');
+    // effectHitCount 没数据时显示占位符「—」，不报错
+    tl0._axes = { durationMs: 60000, summary: { hitCount: 3 }, rows: [] };
+    g('tlRenderSummary')();
+    const html2 = dom.window.$('tlSummary').innerHTML;
+    if (!/效果命中<\/span>\s*<b>[^<]*<\/b>/.test(html2)) throw new Error('缺少 effectHitCount 时摘要仍应显示「效果命中」项');
+    return '摘要「命中」后新增「效果命中 12」；无数据时显示占位符';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+check('Q98：摘要「敌人攻击后移」= 轴摘要 delayCount/帧数/冻结·超载次数；无后移时不显示', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    tl0._result = null;   // 只用轴摘要
+    tl0._axes = {
+      durationMs: 60000,
+      summary: {
+        enemyAttackDelayCount: 2, enemyAttackFrozenFrames: 120, enemyAttackOverloadFrames: 60,
+        enemyFreezeCount: 1, enemyOverloadDelayCount: 2,
+      },
+      rows: [],
+    };
+    g('tlRenderSummary')();
+    const html = dom.window.$('tlSummary').innerHTML;
+    if (!/敌人攻击后移<\/span>\s*<b>2 次 \/ 3\.0s（冻结 1 次 \/ 超载 2 次）<\/b>/.test(html)) {
+      throw new Error('摘要应显示「敌人攻击后移 2 次 / 3.0s（冻结 1 次 / 超载 2 次）」，实际：' + html.slice(0, 800));
+    }
+    // 没有后移（delayCount=0）时不出现该项（旧内容不变）
+    tl0._axes = { durationMs: 60000, summary: { enemyAttackDelayCount: 0, enemyFreezeCount: 3 }, rows: [] };
+    g('tlRenderSummary')();
+    const html2 = dom.window.$('tlSummary').innerHTML;
+    if (html2.includes('敌人攻击后移')) throw new Error('没有后移时摘要不应显示「敌人攻击后移」：' + html2.slice(0, 600));
+    return '有后移时显示次数/秒数与冻结·超载次数；无后移时不显示';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+// v0.12 端到端：真实模拟 → 轴聚合 → DOM。验证 action 段 hitmarks/竖线/tooltip 起止帧与击中·发射时间一致。
+check('v0.12 端到端（真实模拟）：动作段 hitmarks 与 HitLaunch 一一对应、竖线数量一致、tooltip 有起止帧与击中/发射时间', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    const mk = (opts) => g('createAction')(opts);
+    const attack = mk({ name: '哥伦比娅普攻', character: '哥伦比娅', type: 6, action: 'attack', ensureCast: false });
+    attack.index = 246001;
+    attack.conditionText = 't < 20';
+    const burst = mk({ name: '芙宁娜爆发', character: '芙宁娜', type: 4, action: 'q', ensureCast: false });
+    burst.index = 331001;
+    burst.conditionText = 't < 0.5';
+    const strategy = { info: { name: 'v0.12 端到端回归' }, actions: [burst, attack] };
+    const team = ['哥伦比娅', '芙宁娜', '枫原万叶', '钟离'];
+    const res = g('tlSimulate')({
+      strategy, team,
+      settings: g('normalizeTlSettings')({ durationSec: 8, seed: 7, startEnergyPct: 100 }),
+    });
+    if (!res || res.ok === false) throw new Error('真实模拟失败：' + (res && res.error));
+    const launches = res.events.filter((e) => e.type === 'HitLaunch');
+    if (!(launches.length >= 3)) throw new Error('真实模拟应产生至少 3 条 HitLaunch（哥伦比娅普攻多段），实际 ' + launches.length);
+    const axes = g('tlBuildAxes')(res.events, {
+      chars: res.chars, durationMs: res.durationMs,
+      buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+    });
+    const actionRows = axes.rows.filter((r) => r.lane === 'action');
+    const hmAll = [];
+    for (const r of actionRows) for (const s of r.segments) for (const h of (s.hitmarks || [])) hmAll.push({ h, seg: s });
+    if (hmAll.length !== launches.length) {
+      throw new Error(`动作段 hitmarks 总数应等于 HitLaunch 总数：${hmAll.length} vs ${launches.length}`);
+    }
+    // 每条 hitmark 的帧必须等于某条 HitLaunch 的发射/击中帧，且 projectile 标记一致（不按命中帧）
+    const launchKeys = new Set(launches.map((e) => `${e.frame}|${e.projectile ? 1 : 0}`));
+    for (const x of hmAll) {
+      if (!launchKeys.has(`${x.h.frame}|${x.h.projectile ? 1 : 0}`)) {
+        throw new Error(`hitmark ${JSON.stringify(x.h)} 找不到对应的 HitLaunch（按发射帧，不是命中帧）`);
+      }
+    }
+    const segsWithHm = actionRows.flatMap((r) => r.segments).filter((s) => (s.hitmarks || []).length);
+    if (!segsWithHm.length) throw new Error('真实模拟后没有任何带 hitmark 的动作段');
+    const segText = (s) => (s.tooltip && Array.isArray(s.tooltip.lines) ? s.tooltip.lines.join('\n') : '');
+    const seg = segsWithHm[0];
+    if (!/起止帧：第 \d+ 帧 – 第 \d+ 帧（60fps）/.test(segText(seg))) {
+      throw new Error('动作段 tooltip 缺少起止帧：\n' + segText(seg));
+    }
+    if (!/(击中时间|发射时间)：\d+\.\d{3}s（第 \d+ 帧）/.test(segText(seg))) {
+      throw new Error('动作段 tooltip 缺少击中/发射时间（秒+帧）：\n' + segText(seg));
+    }
+    if (seg.frame === undefined && !seg.frames) {
+      throw new Error('动作段缺少 frames 字段（轴聚合契约 v0.12）');
+    }
+    // 增益轴 / CD 轴 tooltip 也要有起止帧（Q49）
+    const buffRow = axes.rows.find((r) => r.lane === 'buff' && r.segments.length);
+    if (buffRow && !/起止帧：第 \d+ 帧 – 第 \d+ 帧/.test(segText(buffRow.segments[0]))) {
+      throw new Error('增益轴 tooltip 缺少起止帧：\n' + segText(buffRow.segments[0]));
+    }
+    const cdRow = axes.rows.find((r) => r.lane === 'cd' && r.segments.length);
+    if (cdRow && !/起止帧：第 \d+ 帧 – 第 \d+ 帧/.test(segText(cdRow.segments[0]))) {
+      throw new Error('CD 轴 tooltip 缺少起止帧：\n' + segText(cdRow.segments[0]));
+    }
+    // 渲染 DOM：每条「不同发射/击中帧」一根竖线（同一帧多次 hitmark 在轴上位置相同，只画一根，tooltip 用 ×N）
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = axes;
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    // Q57 起增益轴也会画 .tl-hmline（带 .tl-hmline-fx），这里只统计动作轴竖线，避免把效果命中算进来
+    const domLines = [...wrap.querySelectorAll('.tl-seg-action .tl-hmline')];
+    const distinctHm = new Set(hmAll.map((x) => `${x.h.tMs}|${x.h.frame}|${x.h.projectile ? 1 : 0}`)).size;
+    if (domLines.length !== distinctHm) {
+      throw new Error(`竖线数量应等于不同 hitmark 帧数：DOM ${domLines.length} vs ${distinctHm}（hitmark 总数 ${hmAll.length}）`);
+    }
+    const domActionSegs = [...wrap.querySelectorAll('.tl-seg-action')];
+    const domSeg = domActionSegs.find((el) => el.querySelector('.tl-hmline'));
+    if (!domSeg) throw new Error('动作轴段里没有渲染出 .tl-hmline');
+    const title = domSeg.getAttribute('title') || '';
+    if (!/起止帧：第 \d+ 帧 – 第 \d+ 帧/.test(title) || !/(击中时间|发射时间)：\d+\.\d{3}s（第 \d+ 帧）/.test(title)) {
+      throw new Error('动作段 title（tooltip）缺少起止帧或击中/发射时间：\n' + title);
+    }
+    return `HitLaunch ${launches.length} = 轴 hitmarks = DOM 竖线 ${domLines.length}；tooltip 起止帧 + 击中/发射时间齐全`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+// v0.20/Q77 端到端：合成事件 → tlBuildAxes → DOM title。
+// 验证动作轴 tooltip 只剩游戏侧信息（按键接收帧）、不再串 BGI 指令信息；指令轴 1.275s 按 floor 显示第 76 帧。
+check('v0.20/Q77 端到端：动作轴 DOM tooltip 无 BGI 字段、含按下/松开接收帧；指令轴 1.275s → 第 76 帧', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    const evs = [
+      // 指令 1275–1400ms：1275ms 落在第 76 帧（旧 round 口径会显示第 77 帧）；1400ms 恰在帧边界 → 最后覆盖帧 83
+      { t: 1275, type: 'CommandStart', char: '芙宁娜', actionId: 'q71c', index: 7, priority: 7, name: '开E', cmdIndex: 0, condition: 'e-ready' },
+      { t: 1300, type: 'ActionStart', char: '芙宁娜', action: 'skill', actionId: 1, pressFrame: 76, releaseFrame: 78 },
+      { t: 1400, type: 'CommandEnd', char: '芙宁娜', actionId: 'q71c', index: 7, priority: 7, name: '开E', cmdIndex: 0, tMs: 1400, retries: 0, result: 'ok' },
+      { t: 1500, type: 'ActionEnd', char: '芙宁娜', action: 'skill', actionId: 1, endMs: 1500, reason: 'natural' },
+    ];
+    const axes = g('tlBuildAxes')(evs, {
+      chars: [{ key: '芙宁娜', name: '芙宁娜', el: 2, slot: 0 }],
+      durationMs: 2000, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+    });
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = axes;
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const actionEl = wrap.querySelector('.tl-seg-action');
+    // C 口径：没有独立 Decision 事件的动作前也会合成一段普通决策段（同一行），这里要挑非决策的指令段
+    const cmdEl = [...wrap.querySelectorAll('.tl-seg-command')]
+      .find((el) => !String(el.getAttribute('class') || '').includes('tl-seg-decision'));
+    if (!actionEl) throw new Error('没有渲染出动作轴段');
+    if (!cmdEl) throw new Error('没有渲染出非决策的指令轴段');
+    const at = actionEl.getAttribute('title') || '';
+    if (!at.includes('按下接收帧：第 76 帧') || !at.includes('松开接收帧：第 78 帧')) {
+      throw new Error('动作段 title 缺少按下/松开接收帧：\n' + at);
+    }
+    if (/\bindex：|priority：|触发条件：|子指令：|指令串：/.test(at)) {
+      throw new Error('动作段 title 不应再出现 BGI 侧信息：\n' + at);
+    }
+    const ct = cmdEl.getAttribute('title') || '';
+    if (!ct.includes('起止帧：第 76 帧 – 第 83 帧（60fps）')) {
+      throw new Error('指令段 title 起止帧应按下述口径显示「第 76 帧 – 第 83 帧」：\n' + ct);
+    }
+    if (!/动作：index 7/.test(ct) || !/触发条件：e-ready/.test(ct)) {
+      throw new Error('指令轴自己的 tooltip 应保留 BGI 侧 index / 触发条件：\n' + ct);
+    }
+    return '动作轴 title：按下 76 / 松开 78、无 BGI 字段；指令轴 title：第 76–83 帧 + index/触发条件保留';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+});
+
+// v0.15 端到端（真实模拟《火芙万茜》= 茜特菈莉/玛薇卡/芙宁娜/枫原万叶）：
+// 轴聚合在增益轴段挂 seg.hitmarks（Q57）→ UI 画 .tl-hmline-fx，摘要出现「效果命中」。
+check('v0.15 端到端（真实模拟《火芙万茜》）：增益轴出 .tl-hmline-fx、摘要出现「效果命中」', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    const strategy = JSON.parse(fs.readFileSync(findSampleJson('火芙万茜.json'), 'utf8'));
+    const team = ['茜特菈莉', '玛薇卡', '芙宁娜', '枫原万叶'];
+    const res = g('tlSimulate')({
+      strategy, team,
+      settings: g('normalizeTlSettings')({
+        durationSec: 120, seed: 12345,
+        ping: { min: 80, avg: 80, max: 80 },
+        ocr: { min: 65, avg: 65, max: 65 },
+        ancient: { min: 55, avg: 55, max: 55 },
+      }),
+    });
+    if (!res || res.ok === false) throw new Error('真实模拟失败：' + (res && res.error));
+    const axes = g('tlBuildAxes')(res.events, {
+      chars: res.chars, durationMs: res.durationMs,
+      buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+    });
+    const buffSegs = axes.rows.filter((r) => r.lane === 'buff').flatMap((r) => r.segments);
+    const fxSegs = buffSegs.filter((s) => Array.isArray(s.hitmarks) && s.hitmarks.length);
+    const sumFx = fxSegs.reduce((n, s) => n + s.hitmarks.length, 0);
+    if (!(sumFx > 0)) throw new Error('《火芙万茜》真实数据在增益轴上没有任何效果命中段（Q57 轴聚合未接入？）');
+    const eff = Number(axes.summary && axes.summary.effectHitCount);
+    if (!(eff > 0)) throw new Error('summary.effectHitCount 应 > 0，实际 ' + eff + '（Q57 轴聚合未接入？）');
+    if (eff !== sumFx) throw new Error(`summary.effectHitCount（${eff}）应等于增益轴段 hitmarks 总数（${sumFx}）`);
+    // 轴侧 tooltip / flag 与契约 §6.1 v0.15 一致（渲染层只读，不重新解释事件）
+    const segText = (s) => (s.tooltip && Array.isArray(s.tooltip.lines) ? s.tooltip.lines.join('\n') : '');
+    if (!/效果命中[：:]\s*\d+\s*次/.test(segText(fxSegs[0]))) {
+      throw new Error('带效果命中的增益段 tooltip 缺少「效果命中：N 次」：\n' + segText(fxSegs[0]));
+    }
+    // 渲染：真实轴 → DOM
+    tl0._result = res;
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = axes;
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+    const wrap = dom.window.$('tlChartWrap');
+    const fxDom = [...wrap.querySelectorAll('.tl-seg-buff .tl-hmline-fx')];
+    if (!fxDom.length) throw new Error('增益轴段里没有渲染出 .tl-hmline-fx（Q57 UI 未生效？）');
+    // 同一帧只画一根：DOM 数量 = 各增益段按 (tMs, frame) 去重后的 hitmark 数之和
+    const distinct = fxSegs.reduce((n, s) => n + new Set(s.hitmarks.map((h) => `${h.tMs}|${Math.round(Number(h.frame))}`)).size, 0);
+    if (fxDom.length !== distinct) throw new Error(`增益轴 .tl-hmline-fx 数量应等于同帧去重后 hitmark 数：DOM ${fxDom.length} vs ${distinct}（hitmark 总数 ${sumFx}）`);
+    for (const ln of fxDom) {
+      if (ln.tagName !== 'I') throw new Error('增益轴竖线应为 <i> 元素');
+      if (!ln.classList.contains('tl-hmline')) throw new Error('.tl-hmline-fx 必须同时带 .tl-hmline（复用动作轴几何）');
+      if (!ln.parentNode.classList.contains('tl-seg-buff')) throw new Error('.tl-hmline-fx 画到了非增益轴段');
+      if (!ln.getAttribute('data-t') || !ln.getAttribute('data-frame')) throw new Error('.tl-hmline-fx 缺少 data-t / data-frame');
+    }
+    const sumHtml = dom.window.$('tlSummary').innerHTML;
+    if (!new RegExp('效果命中</span>\\s*<b>' + eff + '</b>').test(sumHtml)) {
+      throw new Error('摘要应显示「效果命中 ' + eff + '」，实际：' + sumHtml.slice(0, 800));
+    }
+    return `火芙万茜：summary.effectHitCount=${eff}，${fxSegs.length} 个增益段带 hitmarks（共 ${sumFx} 条），DOM .tl-hmline-fx ${fxDom.length}（同帧去重）；摘要「效果命中 ${eff}」`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+/* ---------------- 动作轴预览 v0.22 / W4：增益轴效果命中 tick 的「准周期」扩展修复 ---------------- */
+// 实测 bug：爱可菲 E「低温冷藏模式」段内 tick 真实间隔 58.5 帧、被观测成 58/59 交替、声明 i 取整成 59。
+// 旧 tlAxesFxOffsets 把这种「准周期」误判成不规则多模式，再对**每个观测 tick** 按 i 做等差扩展：
+// 相邻观测 tick 只差 58/59 帧 → 两列等差序列错开 1 帧互相叠加，越靠后 1 帧间隔的重复 hitmark 越多
+// （实测 197 帧起、1318 帧长的段里，760~763 帧出现密集点，共 110 条 hitmark / 90 个 1 帧间隔）。
+// 修复：准周期 → 观测值 + 按「观测到的平均步长」从末 tick 续推；真·不规则多模式 → 只画观测 tick。
+const TL_W4_FRAME_MS = 1000 / 60;
+/** 调仓库里的 tlAxesFxOffsets 生成帧偏移（vm 上下文里的全局函数） */
+const tlW4FxOffsets = (ent, refMs, segEndMs) => g('tlAxesFxOffsets')(ent, refMs, segEndMs);
+/** 升序后的相邻帧差 */
+const tlW4Gaps = (offs) => {
+  const s = offs.slice().sort((a, b) => a - b);
+  return s.slice(1).map((v, i) => v - s[i]);
+};
+/** 相邻差 ≤2 帧的“密集点”数量：1 帧间隔是本次 bug 的直接指纹 */
+const tlW4TinyGaps = (offs) => tlW4Gaps(offs).filter((d) => d <= 2).length;
+
+check('W4：爱可菲 escoffier-skill 段（197 帧起 / 1318 帧长）只挂观测 tick、无 1 帧密集 hitmark', () => {
+  const startMs = Math.round(197 * TL_W4_FRAME_MS);
+  const endMs = startMs + Math.round(1318 * TL_W4_FRAME_MS);
+  const evs = [
+    { t: 0, type: 'ActionStart', char: '爱可菲', action: 'skill', actionId: 1, tMs: 0 },
+    { t: startMs, type: 'StatusAdd', char: '爱可菲', key: 'escoffier-skill', kind: 'status', tMs: startMs, durationFrames: 1318, infinite: false },
+    { t: endMs, type: 'StatusRemove', char: '爱可菲', key: 'escoffier-skill', tMs: endMs, reason: 'duration' },
+  ];
+  const axes = g('tlBuildAxes')(evs, {
+    chars: [{ key: '爱可菲', name: '爱可菲', el: 1, slot: 0, cons: 0 }],
+    durationMs: 60000, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+  });
+  const segs = axes.rows.filter((r) => r.lane === 'buff').flatMap((r) => r.segments).filter((s) => s.startMs === startMs);
+  if (segs.length !== 1) throw new Error(`应生成 1 个 escoffier-skill 增益段，实际 ${segs.length}`);
+  const seg = segs[0];
+  if (seg.startMs !== startMs || seg.endMs !== endMs) throw new Error(`增益段起止应 ${startMs}–${endMs}，实际 ${seg.startMs}–${seg.endMs}`);
+  const real = g('TL_FXHITS')['escoffier-skill'][0];
+  if (!real || real.i !== 59) throw new Error('TL_FXHITS 里 escoffier-skill 条目缺失 / 周期不是 59');
+  const wantMs = real.t.map((o) => Math.round(startMs + o * 1000 / 60)).filter((tMs) => tMs >= startMs && tMs < endMs);
+  const wantFrames = wantMs.map((tMs) => Math.round(tMs * 60 / 1000));
+  // 观测 21 tick；最后一个 tick 偏移 1323 帧 > 段长 1318 帧 → 段内只应有 20 个
+  if (wantFrames.length !== 20) throw new Error(`用例前提：段内观测 tick 应为 20 个（21 个观测中末 tick 1323 > 1318），实际 ${wantFrames.length}`);
+  const hs = seg.hitmarks || [];
+  if (hs.length !== wantFrames.length) {
+    throw new Error(`段内 hitmark 数应 = 段内观测 tick 数 ${wantFrames.length}（旧版错位叠加会膨胀到 110），实际 ${hs.length}`);
+  }
+  if (JSON.stringify(hs.map((h) => h.frame)) !== JSON.stringify(wantFrames)) {
+    throw new Error('段内 hitmark 帧应逐一等于观测 tick：' + JSON.stringify(hs.map((h) => h.frame)) + ' vs ' + JSON.stringify(wantFrames));
+  }
+  if (JSON.stringify(hs.map((h) => h.tMs)) !== JSON.stringify(wantMs)) {
+    throw new Error('段内 hitmark 时刻应逐一等于「段起点 + 观测偏移」：' + JSON.stringify(hs.map((h) => h.tMs)) + ' vs ' + JSON.stringify(wantMs));
+  }
+  if (JSON.stringify(wantFrames.slice(0, 3)) !== JSON.stringify([350, 409, 467])) {
+    throw new Error('前三个命中帧应随 197 帧段起点落在 350/409/467，实际 ' + JSON.stringify(wantFrames.slice(0, 3)));
+  }
+  const hmMs = hs.map((h) => h.tMs);
+  const hmFrames = hs.map((h) => h.frame);
+  const gaps = tlW4Gaps(hmFrames);
+  if (tlW4TinyGaps(hmFrames) !== 0) throw new Error('不应出现间隔 ≤2 帧的密集 hitmark，实际相邻差：' + gaps.join(','));
+  if (gaps.some((d) => d < 50 || d > 70)) throw new Error('相邻命中间隔应始终在 58/59 帧附近，实际：' + gaps.join(','));
+  if (!(seg.flags || []).includes('fxhit') || (seg.flags || []).includes('fxCapped')) {
+    throw new Error('段 flags 应含 fxhit 且不含 fxCapped，实际：' + JSON.stringify(seg.flags));
+  }
+  const tip = (seg.tooltip && seg.tooltip.lines) || [];
+  if (!/效果命中：20 次/.test(tip.join('\n'))) throw new Error('tooltip 应写「效果命中：20 次」：\n' + tip.join('\n'));
+  if (Number(axes.summary && axes.summary.effectHitCount) !== 20) {
+    throw new Error('summary.effectHitCount 应为 20，实际 ' + (axes.summary && axes.summary.effectHitCount));
+  }
+  return `段 ${startMs}–${endMs}ms（第 197–1515 帧）：20 个观测 tick（350…1462），间隔 58/59，0 个 1 帧密集点（旧版 110 条 hitmark / 90 个 1 帧点）`;
+});
+
+check('W4：准周期（58/59 交替、i=59）按观测平均步长续推，不产生 1 帧密集（旧版 300 条截断）', () => {
+  const real = g('TL_FXHITS')['escoffier-skill'][0];
+  const offs = tlW4FxOffsets(real, 0, 600 * 1000);        // 600s 长段：暴露“多列叠加”
+  if (JSON.stringify(offs.slice(0, real.t.length)) !== JSON.stringify(real.t)) {
+    throw new Error('准周期序列必须先原样保留全部观测 tick，实际前 ' + real.t.length + ' 个：' + JSON.stringify(offs.slice(0, real.t.length)));
+  }
+  if (offs.length <= real.t.length) throw new Error('准周期序列应继续按观测步长向后扩展，实际没有扩展');
+  if (tlW4TinyGaps(offs) !== 0) throw new Error('准周期扩展不应产生 1 帧密集点，实际相邻差：' + tlW4Gaps(offs).join(','));
+  const gaps = tlW4Gaps(offs);
+  if (gaps.some((d) => d < 57 || d > 61)) throw new Error('准周期续推的相邻间隔应保持 57~61 帧，实际：' + gaps.join(','));
+  // 600s ÷ 0.975s ≈ 615 条；旧版“每个观测 tick 一列等差序列”会叠加到 6153 条
+  if (offs.length > 700) throw new Error('准周期扩展不应出现多列叠加（应约 615 条，旧版 6153 条），实际 ' + offs.length);
+  return `观测 ${real.t.length} 条 + 按 58.5 帧续推 → 共 ${offs.length} 个 offset，间隔 57~61，0 个 1 帧密集点（旧版 6153）`;
+});
+
+check('W4：严格周期（相邻差恒等于 i）仍从末 tick 按 i 扩展（既有行为不变）', () => {
+  const offs = tlW4FxOffsets({ m: 'periodic', r: 'status_start', t: [74, 133, 192], i: 59, a: '' }, 0, 10000);
+  if (JSON.stringify(offs.slice(0, 3)) !== JSON.stringify([74, 133, 192])) throw new Error('严格周期应原样保留观测 tick：' + JSON.stringify(offs.slice(0, 3)));
+  if (offs.length <= 3) throw new Error('严格周期应从末 tick 按 i 继续扩展，实际没有扩展');
+  for (let k = 3; k < offs.length; k++) {
+    if (Math.round((offs[k] - offs[k - 1]) * 100) / 100 !== 59) throw new Error(`第 ${k + 1} 个 offset 应由前一个 +59 得到，实际差 ${offs[k] - offs[k - 1]}`);
+  }
+  // 真实数据：oz-active 10 个观测（i=59）在长段下同样保持 59 帧等差扩展
+  const oz = g('tlAxesFxEntriesOf')(g('TL_FXHITS')['oz-active']).entries[0];
+  const ozOffs = tlW4FxOffsets(oz, 0, 120 * 1000);
+  if (ozOffs.length <= oz.t.length) throw new Error('oz-active 严格周期序列应继续扩展');
+  if (tlW4Gaps(ozOffs).some((d) => d !== 59)) throw new Error('oz-active 扩展间隔应恒为 59：' + tlW4Gaps(ozOffs).join(','));
+  return `t=[74,133,192] + i=59 → ${offs.length} 个 offset；oz-active ${oz.t.length} → ${ozOffs.length}（间隔恒 59）`;
+});
+
+check('W4：真·不规则多模式序列只保留观测 tick（不再对每个 tick 按 i 扩展）', () => {
+  // shenheburst：差 30/87/32/85/34/83…（每两个一个周期、两个观测 tick 间隔不等），旧版对 12 个 tick 各按 i=30
+  // 扩展 → 7030 条 / 4682 个 1 帧点；新逻辑只画观测 tick。
+  const sh = g('tlAxesFxEntriesOf')(g('TL_FXHITS')['shenheburst']).entries[0];
+  const shOffs = tlW4FxOffsets(sh, 0, 600 * 1000);
+  if (JSON.stringify(shOffs) !== JSON.stringify(sh.t)) {
+    throw new Error(`shenheburst（12 条观测）应只保留观测 tick，实际 ${shOffs.length} 条（多出 ${shOffs.length - sh.t.length} 条）`);
+  }
+  const synth = tlW4FxOffsets({ m: 'periodic', r: 'status_start', t: [10, 40, 80, 90, 140], i: 30, a: '' }, 0, 600 * 1000);
+  if (JSON.stringify(synth) !== JSON.stringify([10, 40, 80, 90, 140])) throw new Error('合成不规则多模式序列也应只保留观测 tick，实际 ' + JSON.stringify(synth));
+  return `shenheburst 12 条观测 → 12 条（旧版 7030 条 / 4682 个 1 帧点）；合成序列不扩展`;
+});
+
+check('W4：single / on_trigger 条目仍只按观测值、不扩展', () => {
+  const single = tlW4FxOffsets({ m: 'single', r: 'status_start', t: [485], i: null, a: '' }, 0, 600000);
+  if (JSON.stringify(single) !== JSON.stringify([485])) throw new Error('single 应只返回观测值，实际 ' + JSON.stringify(single));
+  // 即使数据里给了 i，m='single' 也不得做周期扩展
+  const singleWithI = tlW4FxOffsets({ m: 'single', r: 'status_start', t: [100, 200], i: 50, a: '' }, 0, 600000);
+  if (JSON.stringify(singleWithI) !== JSON.stringify([100, 200])) throw new Error('m=single 带 i 也不应扩展，实际 ' + JSON.stringify(singleWithI));
+  const onTrig = tlW4FxOffsets({ m: 'on_trigger', r: 'trigger_action_start', t: [26, 32, 38], i: null, a: 'attack' }, 0, 600000);
+  if (JSON.stringify(onTrig) !== JSON.stringify([26, 32, 38])) throw new Error('on_trigger 应只返回观测值，实际 ' + JSON.stringify(onTrig));
+  // 真实数据：夜兰 Q 协同攻击 3 个偏移（差 6 帧）不扩展；托马 Q 带 i=60 但 m=on_trigger 同样不扩展
+  const yelan = g('TL_FXHITS')['yelanburst'][0];
+  if (JSON.stringify(tlW4FxOffsets(yelan, 0, 600000)) !== JSON.stringify(yelan.t)) throw new Error('yelanburst 不应扩展');
+  const thoma = g('TL_FXHITS')['thoma-q'][0];
+  if (JSON.stringify(tlW4FxOffsets(thoma, 0, 600000)) !== JSON.stringify(thoma.t)) throw new Error('thoma-q（on_trigger + i=60）不应扩展');
+  return 'single（含带 i 的合成例）/ on_trigger（含 i=60 的托马 Q）均只返回观测值';
+});
+
+check('W4：单周期多段命中（旅行者冰 E：i=176、t=[187,200]）保留“每周期重复”旧行为、不产生密集点', () => {
+  // source_audit：“star ticks first at E+178f, then every 176f；each tick fires 2 crystals at +0f/+13f
+  // => damage at +187f/+200f, then every 176f”。t 只覆盖一个周期，不能当准周期主序列续推。
+  const ent = g('tlAxesFxEntriesOf')(g('TL_FXHITS')['luminecryo::travelercryo-e']).entries[0];
+  if (JSON.stringify(ent.t) !== JSON.stringify([187, 200]) || ent.i !== 176) {
+    throw new Error('用例前提：旅行者冰 E 应为 i=176、t=[187,200]，实际 ' + JSON.stringify(ent));
+  }
+  const offs = tlW4FxOffsets(ent, 0, Math.round(739 * TL_W4_FRAME_MS));   // 段长 = 状态持续 739 帧
+  const s = offs.slice().sort((a, b) => a - b);
+  if (JSON.stringify(s.slice(0, 2)) !== JSON.stringify([187, 200])) throw new Error('前两发命中应为观测的 187/200，实际 ' + JSON.stringify(s.slice(0, 2)));
+  if (s.length < 6) throw new Error('单周期两次命中应每 176 帧重复（段内应 ≥6 条），实际 ' + s.length);
+  // 每周期两发：187,200,363,376,539,552,…（间隔 13/163 交替）；旧版与新版一致
+  const gaps = tlW4Gaps(s);
+  if (tlW4TinyGaps(s) !== 0) throw new Error('“每周期两发”不应被判成 1 帧密集，实际相邻差：' + gaps.join(','));
+  if (gaps.some((d) => !((d >= 10 && d <= 16) || (d >= 160 && d <= 166)))) {
+    throw new Error('相邻间隔应为 13/163 帧交替，实际：' + gaps.join(','));
+  }
+  return `i=176 单周期两发 → ${s.length} 条（187,200,363,376,…），间隔 13/163，0 个密集点`;
+});
+
+check('W4：声明 i 明显错误（kleeq i=12、观测差 ~107）时按观测步长续推，不按 i 铺满', () => {
+  const ent = g('tlAxesFxEntriesOf')(g('TL_FXHITS')['kleeq']).entries[0];
+  const obs = ent.t;
+  const offs = tlW4FxOffsets(ent, 0, 120 * 1000);
+  if (JSON.stringify(offs.slice(0, obs.length)) !== JSON.stringify(obs)) throw new Error('kleeq 应原样保留观测 tick，实际前 ' + obs.length + ' 个：' + JSON.stringify(offs.slice(0, obs.length)));
+  // 观测差 108/107/102/107/108 → 平均 ~106.4；120s 内约 6 + 61 = 67 条。旧版按 i=12 → ~3500 条（600s 下 8778 条）
+  if (offs.length > 100) throw new Error('kleeq 不应按 i=12 铺满（旧版 120s 内 ~3500 条），实际 ' + offs.length + ' 条');
+  const gaps = tlW4Gaps(offs);
+  if (tlW4TinyGaps(offs) !== 0) throw new Error('kleeq 不应出现 1 帧密集点，实际相邻差：' + gaps.join(','));
+  if (gaps.some((d) => d < 80)) throw new Error('kleeq 相邻间隔应约 100+ 帧，实际：' + gaps.join(','));
+  return `kleeq 观测 6 条 → 120s 内 ${offs.length} 条（间隔 ~106，旧版 ~3500 条 / 5826 个 1 帧点）；数据建议：i=12 与真实间隔 ~107 不符`;
+});
+
+check('W4：观测间隔与声明周期差 1~4 帧（芙宁娜沙龙成员 i=204/309）仍按真实间隔续推、无密集点', () => {
+  const ents = g('tlAxesFxEntriesOf')(g('TL_FXHITS')['furina-skill']).entries;
+  if (ents.length !== 3) throw new Error('furina-skill 应有 3 个沙龙成员条目，实际 ' + ents.length);
+  const out = [];
+  for (const ent of ents) {
+    const base = ent.t.length > 1 ? ent.t[1] - ent.t[0] : ent.i;
+    const offs = tlW4FxOffsets(ent, 0, 300 * 1000);
+    if (offs.length <= ent.t.length) throw new Error(`furina-skill i=${ent.i} 应继续扩展（300s 长段），实际只有观测值`);
+    const gaps = tlW4Gaps(offs);
+    if (tlW4TinyGaps(offs) !== 0) throw new Error(`furina-skill i=${ent.i} 出现 1 帧密集点：${gaps.join(',')}`);
+    if (gaps.some((d) => Math.abs(d - base) > 1)) throw new Error(`furina-skill i=${ent.i} 续推间隔应按观测差 ${base}，实际：${gaps.join(',')}`);
+    out.push(`i=${ent.i}→步长 ${base}（${offs.length} 条）`);
+  }
+  return '芙宁娜三条沙龙成员：' + out.join('；');
+});
+
+// 全表审计：TL_FXHITS 全部条目在超长段下的“1 帧密集”指纹必须为 0（本次 bug 之外不允许新增例外）。
+// 修复前：shenheburst（7030/4682）、kleeq（8778/5834）、escoffier-skill（6153/5850）、durin-burst-white（5910/5605）、
+// Baizhu Seamless shield（723/482）、ajaw（723/360）、furina-skill（175/87）等都会炸出大量 1 帧密集点。
+check('W4 全表审计：TL_FXHITS 全部条目在 600s 长段下 0 个 ≤2 帧密集点、观测 tick 全保留', () => {
+  const table = g('TL_FXHITS');
+  const entriesOf = g('tlAxesFxEntriesOf');
+  const keys = Object.keys(table);
+  // 允许的合理例外（当前为空：效果命中 tick 的最小真实间隔是 yelanburst 的 6 帧，不存在 ≤2 帧的合法双发）
+  const ALLOW_DENSE = [];
+  const REF = 1000;
+  const SEG_END = REF + 600 * 1000;
+  let rawEntries = 0, keptEntries = 0, offsetsTotal = 0;
+  const dense = [];
+  for (const key of keys) {
+    const res = entriesOf(table[key]);
+    rawEntries += res.raw;
+    for (const ent of res.entries) {
+      keptEntries++;
+      const offs = tlW4FxOffsets(ent, REF, SEG_END);
+      offsetsTotal += offs.length;
+      const s = offs.slice().sort((a, b) => a - b);
+      // 观测 tick 必须全保留（扩展只能追加，不能丢/改观测值）
+      const got = new Set(s.map((v) => Math.round(v * 100) / 100));
+      for (const o of ent.t) {
+        if (!got.has(Math.round(o * 100) / 100)) throw new Error(`${key} 丢失观测 tick ${o}（offsets 里没有）`);
+      }
+      for (let k = 1; k < s.length; k++) {
+        const gap = s[k] - s[k - 1];
+        if (gap <= 2) dense.push(`${key}(i=${ent.i},gap=${gap})`);
+      }
+    }
+  }
+// v0.25：Q57 基线 53 键 / 62 原始条目 / 59 去重后；白名单接入 6 个新键各 1 条（action_start 5 + trigger_hit 1）→ 59 / 68 / 65
+// v0.28：钟离 Stone Stele (Initial) 入白名单（action_start 第 6 条）→ 59 / 69 / 66
+  if (keys.length !== 59) throw new Error(`状态键数应为 59（Q57 基线 53 + v0.25 白名单 6），实际 ${keys.length}`);
+if (rawEntries !== 69) throw new Error(`原始条目数应为 69（Q57 基线 62 + v0.25 白名单 6 + v0.28 钟离 1），实际 ${rawEntries}`);
+if (keptEntries !== 66) throw new Error(`近似去重后条目数应为 66（59 + 新增 7 条各 1 条），实际 ${keptEntries}`);
+  const bad = dense.filter((d) => !ALLOW_DENSE.some((a) => d.startsWith(a + '(')));
+  if (bad.length) throw new Error(`长段下仍出现 ≤2 帧密集点（${bad.length} 个）：` + bad.slice(0, 8).join('，'));
+  return `59 键 / 69 条原始条目（去重后 ${keptEntries}）/ 共 ${offsetsTotal} 个 offset：0 个 ≤2 帧密集点；${ALLOW_DENSE.length} 条允许例外`;
+});
+
+/* ---------------- 动作轴预览 v0.17：P3 特殊资源变化（规格 §3） ---------------- */
+
+/**
+ * P3 合成事件：两个真实动作段（actionId=1 的段 1000–3000ms = 有资源变化；actionId=2 的段 4000–6000ms = 无资源）。
+ * ResourceChange payload 与引擎契约 §2.2 一致：{char, resource, resIdx, kind, delta, value, max, frame, tMs, actionId, cause}。
+ */
+function tlV017ResSynthetic() {
+  return [
+    { type: 'ActionStart', char: '玛薇卡', action: 'attack', t: 1000, actionId: 1 },
+    { type: 'ActionEnd', char: '玛薇卡', action: 'attack', t: 3000, endMs: 3000, reason: 'natural', actionId: 1 },
+    { type: 'ActionStart', char: '玛薇卡', action: 'skill', t: 4000, actionId: 2 },
+    { type: 'ActionEnd', char: '玛薇卡', action: 'skill', t: 6000, endMs: 6000, reason: 'natural', actionId: 2 },
+  ];
+}
+/** 合成轴：两个动作段 + 指定资源变化事件（只喂给 tlBuildAxes，不经过模拟） */
+function tlV017ResAxes(resEvents) {
+  return g('tlBuildAxes')(tlV017ResSynthetic().concat(resEvents || []), {
+    chars: [{ key: '玛薇卡', name: '玛薇卡', el: 0, slot: 0, cons: 0 }],
+    durationMs: 10000, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+  });
+}
+const tlV017ResSegsOf = (axes) => axes.rows.filter((r) => r.lane === 'action').flatMap((r) => r.segments);
+const tlV017ResLinesOf = (seg) => (seg && seg.tooltip && Array.isArray(seg.tooltip.lines)) ? seg.tooltip.lines.map(String) : [];
+/**
+ * 两条真实资源变化（cause=action / rule）+ 一条 R-H4 回滚（cause=r-h4，必须被排除）：
+ *   战斗意志 200 → 0（-200，consume_all）、夜魂值 0 → 80（+80，rule 获取）、战斗意志 0 → 200（+200，r-h4 回滚）
+ */
+const TL_V017_RES_EVENTS = [
+  { type: 'ResourceChange', char: '玛薇卡', t: 2000, tMs: 2000, actionId: 1, resource: 'fighting_spirit', resIdx: 0, kind: 2, delta: -200, value: 0, max: 200, frame: 120, cause: 'action' },
+  { type: 'ResourceChange', char: '玛薇卡', t: 2500, tMs: 2500, actionId: 1, resource: 'nightsoul', resIdx: 2, kind: 1, delta: 80, value: 80, max: 80, frame: 150, cause: 'rule' },
+  { type: 'ResourceChange', char: '玛薇卡', t: 2600, tMs: 2600, actionId: 1, resource: 'fighting_spirit', resIdx: 0, kind: 1, delta: 200, value: 200, max: 200, frame: 156, cause: 'r-h4' },
+];
+
+check('v0.17/P3①：动作段 tooltip 追加「资源变化：中文名 before → after（Δ）」（r-h4 不计；每段最多 4 条 + 「…（共 N 条）」）', () => {
+  const axes = tlV017ResAxes(TL_V017_RES_EVENTS);
+  const segRes = tlV017ResSegsOf(axes).find((s) => s.startMs === 1000);
+  if (!segRes) throw new Error('合成数据没有生成资源动作段（1000ms 起）');
+  const lines = tlV017ResLinesOf(segRes);
+  const text = lines.join('\n');
+  const resLines = lines.filter((l) => l.startsWith('资源变化：'));
+  if (resLines.length !== 2) {
+    throw new Error(`段 1 应有 2 条资源变化行（2 条 action/rule，r-h4 回滚必须排除），实际 ${resLines.length}：\n` + text);
+  }
+  if (resLines[0] !== '资源变化：战斗意志 200 → 0（-200）') {
+    throw new Error('资源变化行应为「资源变化：战斗意志 200 → 0（-200）」，实际：' + JSON.stringify(resLines[0]));
+  }
+  if (resLines[1] !== '资源变化：夜魂值 0 → 80（+80）') {
+    throw new Error('rule 来源 + 正 delta 的资源变化行应为「资源变化：夜魂值 0 → 80（+80）」，实际：' + JSON.stringify(resLines[1]));
+  }
+  if (/fighting_spirit|nightsoul/.test(text)) throw new Error('tooltip 不应输出英文资源 key（应取 TL_META 中文名）：\n' + text);
+  if (text.includes('资源变化：战斗意志 0 → 200（+200）')) throw new Error('cause=r-h4 的回滚事件不应显示为资源变化行（应视为“已回滚”不计）');
+  if (!/起止帧：第 \d+ 帧 – 第 \d+ 帧/.test(text)) throw new Error('资源变化行不应破坏既有的「起止帧」行：\n' + text);
+  // 超过 4 条：只列前 4 条 + 「…（共 6 条）」
+  const many = [];
+  for (let i = 0; i < 6; i++) {
+    many.push({ type: 'ResourceChange', char: '玛薇卡', t: 4000 + i * 20, tMs: 4000 + i * 20, actionId: 2, resource: 'nightsoul', resIdx: 2, kind: 1, delta: 1, value: i + 1, max: 80, frame: 240 + i, cause: 'action' });
+  }
+  const seg2 = tlV017ResSegsOf(tlV017ResAxes(many)).find((s) => s.startMs === 4000);
+  const lines2 = tlV017ResLinesOf(seg2);
+  const resLines2 = lines2.filter((l) => l.startsWith('资源变化：'));
+  if (resLines2.length !== 4) throw new Error(`每段最多列 4 条资源变化行，实际 ${resLines2.length}：\n` + lines2.join('\n'));
+  if (!resLines2[0].includes('夜魂值 0 → 1（+1）')) throw new Error('第 1 条资源变化行应保留（夜魂值 0 → 1），实际：' + JSON.stringify(resLines2[0]));
+  if (!lines2.includes('…（共 6 条）')) throw new Error('超出 4 条时应显示「…（共 6 条）」，实际：\n' + lines2.join('\n'));
+  if (lines2.some((l) => l.includes('夜魂值 5 → 6'))) throw new Error('第 5 条之后的资源变化不应逐条列出');
+  return '2 条资源变化行（战斗意志 200 → 0 / 夜魂值 0 → 80，中文名来自 TL_META），r-h4 已排除；6 条时只列 4 条 + 「…（共 6 条）」';
+});
+
+check('v0.17/P3②：无资源变化段 tooltip 逐字保持旧内容；资源变化不新增轴 lane、不改段数量/颜色/标记', () => {
+  const plain = tlV017ResAxes([]);
+  const withRes = tlV017ResAxes(TL_V017_RES_EVENTS);
+  // ① 不新增轴 lane / 行（动作 / 指令 / 增益 / CD 四类固定行结构不变）
+  const shape = (a) => a.rows.map((r) => [r.lane, r.char, r.charName, r.cat, (r.segments || []).length]);
+  if (JSON.stringify(shape(withRes)) !== JSON.stringify(shape(plain))) {
+    throw new Error('资源变化不应改变轴行结构（lane / 角色 / cat / 段数量）：\n' + JSON.stringify(shape(withRes)) + '\nvs\n' + JSON.stringify(shape(plain)));
+  }
+  const lanes = (a) => [...new Set(a.rows.map((r) => r.lane))];
+  if (JSON.stringify(lanes(withRes)) !== JSON.stringify(lanes(plain))) throw new Error('资源变化不应新增轴 lane：' + JSON.stringify(lanes(withRes)));
+  // ② 逐段比较旧字段：只有 actionId=1 的段（1000–3000ms）tooltip 末尾多 2 行，其余段逐字一致
+  const segsP = plain.rows.flatMap((r) => r.segments || []);
+  const segsR = withRes.rows.flatMap((r) => r.segments || []);
+  if (segsP.length !== segsR.length) throw new Error(`段总数应不变：${segsR.length} vs ${segsP.length}`);
+  let changed = 0;
+  for (let i = 0; i < segsP.length; i++) {
+    const a = segsP[i], b = segsR[i];
+    for (const k of ['startMs', 'endMs', 'color', 'cat']) {
+      if (a[k] !== b[k]) throw new Error(`第 ${i + 1} 段 ${k} 被资源变化改动：${JSON.stringify(a[k])} → ${JSON.stringify(b[k])}`);
+    }
+    if (JSON.stringify(a.labelSegs) !== JSON.stringify(b.labelSegs)) throw new Error(`第 ${i + 1} 段 labelSegs 被改动`);
+    if (JSON.stringify(a.flags || []) !== JSON.stringify(b.flags || [])) throw new Error(`第 ${i + 1} 段 flags 被改动（竖线/颜色标记不得变化）`);
+    if (JSON.stringify(a.frames || null) !== JSON.stringify(b.frames || null)) throw new Error(`第 ${i + 1} 段 frames 被改动`);
+    const la = tlV017ResLinesOf(a), lb = tlV017ResLinesOf(b);
+    const isResSeg = a.startMs === 1000 && a.endMs === 3000;
+    if (isResSeg) {
+      changed++;
+      if (lb.length !== la.length + 2) throw new Error(`有资源变化的段应在旧 tooltip 末尾追加 2 行，实际 ${la.length} → ${lb.length}`);
+      if (JSON.stringify(lb.slice(0, la.length)) !== JSON.stringify(la)) throw new Error('资源变化行必须追加在末尾，旧 tooltip 内容逐字不变');
+      if (!lb.slice(la.length).every((l) => l.startsWith('资源变化：'))) throw new Error('末尾追加的必须都是「资源变化：」行');
+    } else if (JSON.stringify(lb) !== JSON.stringify(la)) {
+      throw new Error(`无资源变化的段 tooltip 必须逐字保持旧内容，第 ${i + 1} 段：\n` + JSON.stringify(lb) + '\nvs\n' + JSON.stringify(la));
+    }
+  }
+  if (changed !== 1) throw new Error(`只有 1 个动作段有资源变化，实际 ${changed}`);
+  return '轴行/段数量/颜色/flags/frames 不变；只有 1000–3000ms 动作段末尾多 2 行资源变化，其它段 tooltip 逐字一致';
+});
+
+check('v0.17/P3③：摘要「资源变化 N 条」= ResourceChange（非 r-h4）条数；0 条时不出现（其它统计照旧）', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  try {
+    tl0._result = null;   // 只用轴摘要，避免引擎摘要干扰（引擎 v0.17 尚无 resource 计数字段）
+    // ① 3 条（2 条在段 1 + 1 条在段 2）→ 摘要含「资源变化 3 条」
+    const third = { type: 'ResourceChange', char: '玛薇卡', t: 5000, tMs: 5000, actionId: 2, resource: 'nightsoul', resIdx: 2, kind: 1, delta: 1, value: 1, max: 80, frame: 300, cause: 'action' };
+    const axes3 = tlV017ResAxes(TL_V017_RES_EVENTS.concat([third]));
+    if (axes3.summary.resourceChangeCount !== 3) {
+      throw new Error('summary.resourceChangeCount 应为 3（排除 r-h4），实际 ' + axes3.summary.resourceChangeCount);
+    }
+    tl0._axes = axes3;
+    g('tlRenderSummary')();
+    const box = dom.window.$('tlSummary');
+    if (!/资源变化<\/span>\s*<b>3 条<\/b>/.test(box.innerHTML)) {
+      throw new Error('摘要应显示「资源变化 3 条」，实际：' + box.innerHTML.slice(0, 800));
+    }
+    if (!box.textContent.includes('资源变化 3 条')) throw new Error('摘要文本应包含「资源变化 3 条」，实际：' + box.textContent.slice(0, 400));
+    // ② 0 条（没有资源事件）→ 不出现该项
+    const axes0 = tlV017ResAxes([]);
+    if (axes0.summary.resourceChangeCount !== 0) throw new Error('没有资源事件时 resourceChangeCount 应为 0，实际 ' + axes0.summary.resourceChangeCount);
+    tl0._axes = axes0;
+    g('tlRenderSummary')();
+    if (dom.window.$('tlSummary').textContent.includes('资源变化')) throw new Error('没有资源变化时摘要不应出现「资源变化」项');
+    // ③ 只有 r-h4 回滚 → 不是“变化”，同样不出现
+    const axesRh4 = tlV017ResAxes(TL_V017_RES_EVENTS.filter((e) => e.cause === 'r-h4'));
+    if (axesRh4.summary.resourceChangeCount !== 0) throw new Error('r-h4 回滚不应计入资源变化条数');
+    tl0._axes = axesRh4;
+    g('tlRenderSummary')();
+    if (dom.window.$('tlSummary').textContent.includes('资源变化')) throw new Error('只有 r-h4 回滚时摘要不应出现「资源变化」');
+    return '3 条 → 「资源变化 3 条」（label + value）；0 条 / 只有 r-h4 回滚时该项不出现';
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+check('v0.17 端到端（真实模拟《火芙万茜》含玛薇卡）：动作轴 tooltip 出现资源变化、摘要「资源变化 N 条」= ResourceChange 事件数', () => {
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedResult = tl0._result;
+  const savedZoom = tl0.zoom;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    const strategy = JSON.parse(fs.readFileSync(findSampleJson('火芙万茜.json'), 'utf8'));
+    const res = g('tlSimulate')({
+      strategy, team: ['茜特菈莉', '玛薇卡', '芙宁娜', '枫原万叶'],
+      settings: g('normalizeTlSettings')({
+        durationSec: 120, seed: 12345,
+        ping: { min: 80, avg: 80, max: 80 },
+        ocr: { min: 65, avg: 65, max: 65 },
+        ancient: { min: 55, avg: 55, max: 55 },
+      }),
+    });
+    if (!res || res.ok === false) throw new Error('真实模拟失败：' + (res && res.error));
+    const axes = g('tlBuildAxes')(res.events, {
+      chars: res.chars, durationMs: res.durationMs,
+      buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+    });
+    // 资源事件条数不写死（数据在并行重生成），只用「>0 / 与事件数一致」的稳健断言
+    const rcAll = res.events.filter((e) => e.type === 'ResourceChange');
+    const rc = rcAll.filter((e) => String(e.cause || '') !== 'r-h4');
+    if (!(rc.length > 0)) throw new Error('《火芙万茜》真实模拟没有产生任何 ResourceChange（P3 数据/引擎未接入？）');
+    const n = Number(axes.summary.resourceChangeCount);
+    if (n !== rc.length) throw new Error(`轴摘要 resourceChangeCount（${n}）应等于非 r-h4 的 ResourceChange 条数（${rc.length}，全部 ${rcAll.length}）`);
+    const actionSegRows = axes.rows.filter((r) => r.lane === 'action');
+    const withRes = [];
+    for (const row of actionSegRows) {
+      for (const s of row.segments) {
+        if (tlV017ResLinesOf(s).some((l) => l.startsWith('资源变化：'))) withRes.push({ row, seg: s });
+      }
+    }
+    if (!withRes.length) throw new Error('真实模拟后没有任何动作段 tooltip 带资源变化行');
+    const sample = tlV017ResLinesOf(withRes[0].seg).filter((l) => l.startsWith('资源变化：'));
+    if (!sample.length || !/资源变化：(战斗意志|夜魂值|蛇之狡谋) /.test(sample[0])) {
+      throw new Error('资源变化行缺少中文资源名：' + JSON.stringify(sample));
+    }
+    // 只挂真实动作段：每个带资源行的段都能在同角色的 ActionStart 事件里找到同起点（虚拟段 / 换人段不挂）。
+    // v0.22 起引擎为更多角色产出规则型资源（如茜特菈莉的夜魂值），不能再把角色写死成玛薇卡。
+    for (const { row, seg } of withRes) {
+      const hit = res.events.some((e) => e.type === 'ActionStart' && e.char === row.char && Number(e.t) === seg.startMs);
+      if (!hit) throw new Error(`带资源变化的段（${row.char} ${seg.startMs}–${seg.endMs}ms）不是该角色 ActionStart 生成的真实动作段`);
+    }
+    // 渲染：动作轴段 title 出现资源变化行；摘要计数 = 事件数
+    tl0._result = res;
+    tl0.collapsed = {};
+    tl0.zoom = 1;
+    tl0._axes = axes;
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+    const wrap = dom.window.$('tlChartWrap');
+    const domRes = [...wrap.querySelectorAll('.tl-seg-action')].filter((el) => String(el.getAttribute('title') || '').includes('资源变化：'));
+    if (!domRes.length) throw new Error('动作轴 DOM 段的 title 里没有资源变化行（渲染层未带出 tooltip？）');
+    const sumText = dom.window.$('tlSummary').textContent;
+    if (!sumText.includes(`资源变化 ${rc.length} 条`)) {
+      throw new Error(`摘要应显示「资源变化 ${rc.length} 条」，实际：` + sumText.slice(0, 600));
+    }
+    // 没有资源事件的队伍不出现该项：同一策略换成无资源角色队伍（胡桃/钟离/枫原万叶/芙宁娜），ResourceChange 必须为 0
+    const hu = g('tlSimulate')({
+      strategy, team: ['胡桃', '钟离', '枫原万叶', '芙宁娜'],
+      settings: g('normalizeTlSettings')({ durationSec: 20, seed: 7 }),
+    });
+    if (!hu || hu.ok === false) throw new Error('无资源角色队伍模拟失败：' + (hu && hu.error));
+    const huRc = hu.events.filter((e) => e.type === 'ResourceChange');
+    if (huRc.length !== 0) throw new Error('无资源角色（胡桃）队伍不应产生 ResourceChange，实际 ' + huRc.length);
+    const huAxes = g('tlBuildAxes')(hu.events, { chars: hu.chars, durationMs: hu.durationMs, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS') });
+    if (huAxes.summary.resourceChangeCount !== 0) throw new Error('无资源角色队伍的 resourceChangeCount 应为 0，实际 ' + huAxes.summary.resourceChangeCount);
+    return `火芙万茜：ResourceChange ${rcAll.length} 条（非 r-h4 ${rc.length}），${withRes.length} 个动作段带资源变化行，DOM title 命中 ${domRes.length} 个段；摘要「资源变化 ${rc.length} 条」；无资源角色队伍 0 条`;
+  } finally {
+    tl0._axes = savedAxes;
+    tl0._result = savedResult;
+    tl0.zoom = savedZoom;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+    g('tlRenderSummary')();
+  }
+});
+
+/* ---------------- 动作轴预览 v0.21 / W2：增益轴「夜魂加持」类别（轴 / 渲染 / 隐藏） ---------------- */
+check('v0.21/W2①：增益轴类别表新增「夜魂加持」（岩造物之后 / A 之前）且 UI 颜色映射存在且与其它 15 类不同', () => {
+  const cats = g('TL_AXIS_BUFF_CATS');
+  const i = cats.indexOf('夜魂加持');
+  if (i < 0) throw new Error('TL_AXIS_BUFF_CATS 缺少「夜魂加持」：' + JSON.stringify(cats));
+  if (cats[i - 1] !== '岩造物' || cats[i + 1] !== 'A') {
+    throw new Error(`「夜魂加持」应排在「岩造物」之后、「A」之前，实际前=${cats[i - 1]} 后=${cats[i + 1]}`);
+  }
+  if (cats.length !== 16) throw new Error('增益轴类别应为 16 类（原 15 + 夜魂加持），实际 ' + cats.length);
+  const colors = g('TL_BUFF_COLORS');
+  const color = String(colors['夜魂加持'] || '');
+  if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('TL_BUFF_COLORS 缺少「夜魂加持」的十六进制颜色：' + JSON.stringify(color));
+  const dup = Object.keys(colors).filter((k) => k !== '夜魂加持' && String(colors[k]).toLowerCase() === color.toLowerCase());
+  if (dup.length) throw new Error(`「夜魂加持」颜色 ${color} 与其它类别重复：` + dup.join(','));
+  // W2 状态源码规则钩子的移除原因中文（引擎 StatusRemove.reason）
+  const reasonCn = g('tlAxesBuffRemoveReason');
+  const want = { switch: '换人移除', recast: '重按刷新', resource: '资源耗尽' };
+  for (const [k, cn] of Object.entries(want)) {
+    if (reasonCn(k) !== cn) throw new Error(`移除原因 ${k} 的中文应为「${cn}」，实际「${reasonCn(k)}」`);
+  }
+  return `类别顺序 ${cats[i - 1]} → 夜魂加持 → ${cats[i + 1]}（共 ${cats.length} 类）；颜色 ${color}；移除原因 switch/recast/resource → 换人移除/重按刷新/资源耗尽`;
+});
+
+check('v0.21/W2②：真实引擎 + 真实数据 → 3 个角色的「夜魂加持」行分开、段名=角色名、时长=规则有限值（非“直到模拟结束”）', () => {
+  const TLWorld = g('TLWorld');
+  const TLRecorder = g('TLRecorder');
+  const settings = g('tlNormalizeSettings')({
+    ping: { min: 100, avg: 100, max: 100 }, ocr: { min: 50, avg: 50, max: 50 }, ancient: { min: 50, avg: 50, max: 50 },
+    startSlot: 1, durationSec: 30, transfer: { min: 10, avg: 10, max: 10 },
+  });
+  const seedStates = (c, keys) => {
+    let t = 700;
+    for (const k of keys) c.statuses.set(k, {
+      key: k, kind: 'status', op: 'added', src: 'skill', offAxis: false,
+      startFrame: 0, endFrame: null, durationFrames: 0, infinite: true, token: ++t, stacks: 1,
+    });
+  };
+  // 每个角色单独开一个世界（同一时刻只有前台角色能吃输入），再把事件合并给轴聚合：
+  //   瓦雷莎 Q 起手 +3 帧施加夜魂加持 900 帧；
+  //   希诺宁 / 恰斯卡都用冷启动 E 选中真实的“进入夜魂”变体（v0.36 第二阶段修希诺宁冷E/重按选取后不再需要种子）。
+  const runOne = (name, setup) => {
+    const rec = new TLRecorder();
+    const world = new TLWorld({
+      chars: [{ key: name, slot: 0, cons: 0, er: 100, energyStartPct: 1, hpMax: 20000 }],
+      settings, seed: 1, rec,
+    });
+    for (const e of world._sched || []) if (e.kind === 'enemyAttack') e.dead = true;
+    world.chars[0].invincibleUntil = 1e9;
+    setup(world);
+    world.advanceTo(20000);
+    return { events: rec.events, char: { key: name, name, el: world.chars[0].el } };
+  };
+  const rV = runOne('瓦雷莎', (w) => { w.queueTap('Q', 0); });
+  // v0.36：希诺宁冷 E 正确落进入型；旧 seed NS+recast-cd 再 tap E 现按源码走退出型，不会新增 NS 段。
+  const rX = runOne('希诺宁', (w) => { w.queueTap('E', 0); });
+  // v0.25 / Q102：恰斯卡 NS 中按 E 现按源码走“退出/重按型”变体（不再重进 NS）→ 改用真实冷启动 E 进 NS 建 10.0s 段
+  // （冷 E 的进入型变体 NS 施加于起手 +1 帧、dur=600 帧，与种子 NS 的 10.0s 段等价）。
+  const rC = runOne('恰斯卡', (w) => { w.queueTap('E', 0); });
+  const evs = [].concat(rV.events, rX.events, rC.events);
+  const axes = g('tlBuildAxes')(evs, {
+    chars: [rV.char, rX.char, rC.char], durationMs: 20000, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+  });
+  const nsRows = axes.rows.filter((r) => r.lane === 'buff' && r.cat === '夜魂加持');
+  const rowChars = nsRows.map((r) => r.charName).sort();
+  if (rowChars.length !== 3 || rowChars.join(',') !== ['恰斯卡', '希诺宁', '瓦雷莎'].sort().join(',')) {
+    throw new Error('应有 3 条独立的「增益·夜魂加持」行（每角色一条），实际：' + JSON.stringify(rowChars)
+      + '（全部增益段：' + JSON.stringify(axes.rows.filter((r) => r.lane === 'buff').flatMap((r) => r.segments.map((s) => s.labelSegs))) + '）');
+  }
+  const nsSegs = nsRows.flatMap((r) => r.segments);
+  const byName = (n) => nsSegs.find((s) => s.labelSegs[1] === n) || null;
+  // 第 2 段 = 角色名（Lead 2026-12-11 口径：4 段命名的第 2 段只放角色名，避免与类别前缀重复）
+  for (const n of ['瓦雷莎', '希诺宁', '恰斯卡']) {
+    if (!byName(n)) throw new Error(`缺少段名为「${n}」的夜魂加持段：` + JSON.stringify(nsSegs.map((s) => s.labelSegs)));
+  }
+  // 时长 = 规则有限值（瓦雷莎 900f=15.0s / 希诺宁 540f=9.0s / 恰斯卡 600f=10.0s），且不是“直到结束”
+  const durOf = (s) => s.endMs - s.startMs;
+  const expect = { '瓦雷莎': 15000, '希诺宁': 9000, '恰斯卡': 10000 };
+  for (const [n, ms] of Object.entries(expect)) {
+    const s = byName(n);
+    if (Math.abs(durOf(s) - ms) > 20) throw new Error(`${n} 夜魂加持段时长应为 ${ms}ms，实际 ${durOf(s)}ms（label=${JSON.stringify(s.labelSegs)}）`);
+    if (s.labelSegs[2] !== (ms / 1000).toFixed(1) + 's') throw new Error(`${n} 第 3 段应为有限时长 ${(ms / 1000).toFixed(1)}s，实际 ${s.labelSegs[2]}`);
+    if (String(s.labelSegs.join('')).includes('直到')) throw new Error(`${n} 夜魂加持段不应显示“直到模拟结束”：` + JSON.stringify(s.labelSegs));
+  }
+  // tooltip：标题「夜魂加持 · 角色名」+ 分类
+  const tip = (byName('瓦雷莎').tooltip || {});
+  if (tip.title !== '夜魂加持 · 瓦雷莎') throw new Error('tooltip 标题应为「夜魂加持 · 瓦雷莎」，实际：' + tip.title);
+  // 渲染：行标签「增益·夜魂加持」、段 data-ls 第 2 段=角色名、类别色 #ff6fd8 生效
+  const tl0 = tlOf();
+  const savedAxes = tl0._axes;
+  const savedCollapsed = JSON.parse(JSON.stringify(tl0.collapsed || {}));
+  try {
+    tl0._axes = axes;
+    tl0.collapsed = {};
+    g('tlRenderChart')();
+    const wrap = dom.window.$('tlChartWrap');
+    const html = wrap.innerHTML;
+    if (!html.includes('增益·夜魂加持')) throw new Error('渲染结果缺少行标签「增益·夜魂加持」');
+    const segEls = [...wrap.querySelectorAll('.tl-seg-buff')];
+    const lsList = segEls.map((el) => JSON.parse(el.getAttribute('data-ls') || '[]'));
+    const v = lsList.find((a) => a[0] === '夜魂加持' && a[1] === '瓦雷莎');
+    if (!v) throw new Error('渲染层没有 夜魂加持/瓦雷莎 段：' + JSON.stringify(lsList.filter((a) => a[0] === '夜魂加持')));
+    const colorSeg = segEls.find((el) => {
+      const a = JSON.parse(el.getAttribute('data-ls') || '[]');
+      return a[0] === '夜魂加持' && a[1] === '瓦雷莎';
+    });
+    if (!String(colorSeg.getAttribute('style') || '').includes('#ff6fd8')) {
+      throw new Error('夜魂加持段内联背景色应为 #ff6fd8，实际：' + colorSeg.getAttribute('style'));
+    }
+  } finally {
+    tl0._axes = savedAxes;
+    tl0.collapsed = savedCollapsed;
+    tlClearTimers();
+    g('tlRenderChart')();
+  }
+  return `3 行（瓦雷莎 15.0s / 希诺宁 9.0s / 恰斯卡 10.0s），段第 2 段=角色名、tooltip「夜魂加持 · 瓦雷莎」、行标签与 #ff6fd8 渲染通过`;
+});
+
+check('v0.21/W2③：隐藏状态（cat=其他 + offAxis）不出段（mualani-surfing）；诊断说明隐藏数量', () => {
+  const evs = [
+    { type: 'ActionStart', char: '玛拉妮', action: 'skill', t: 1000, tMs: 1000, frame: 60, actionId: 1, variantKey: '玛拉妮|skill|tap|ni0' },
+    { type: 'StatusAdd', char: '玛拉妮', key: 'mualani-surfing', kind: 'status', t: 1033, tMs: 1033, frame: 62, durationFrames: 0, infinite: true, offAxis: true },
+    { type: 'StatusRemove', char: '玛拉妮', key: 'mualani-surfing', t: 5000, tMs: 5000, frame: 300, reason: 'expire' },
+  ];
+  const axes = g('tlBuildAxes')(evs, {
+    chars: [{ key: '玛拉妮', name: '玛拉妮' }], durationMs: 10000, buffs: g('TL_STATUSES'), charsData: g('TL_CHARS'),
+  });
+  const buffSegs = axes.rows.filter((r) => r.lane === 'buff').flatMap((r) => r.segments);
+  if (buffSegs.length) throw new Error('offAxis 隐藏状态不应出任何增益段，实际：' + JSON.stringify(buffSegs.map((s) => s.labelSegs)));
+  if (!axes.diagnostics.some((d) => /隐藏了 1 个次要效果/.test(String(d.text)))) {
+    throw new Error('缺少 offAxis 隐藏诊断：' + axes.diagnostics.map((d) => d.text).join(' | '));
+  }
+  return 'mualani-surfing（offAxis）0 段 + 隐藏诊断 1 条';
+});
+
+// 后面的异步用例不依赖时间轴页的临时状态，跑完还原
+tlRestoreTestState();
 
 const asyncChecks = [];
 const tick = () => new Promise(r => setTimeout(r, 0));

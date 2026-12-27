@@ -132,6 +132,143 @@ details summary:hover{color:var(--fg)}
 .empty{color:var(--fg3);text-align:center;padding:26px 0}
 .footerbar{flex:none;padding:6px 14px;background:var(--bg2);border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;font-size:12px;color:var(--fg2)}
 .footerbar .spacer{flex:1}
+/* ---------------- 动作轴预览页 ---------------- */
+/* 队伍槽位：1–4 号位（可上移 / 下移 / 移出） */
+.tl-team{display:grid;grid-template-columns:repeat(2,minmax(260px,1fr));gap:6px}
+.tl-slot{display:flex;align-items:center;gap:6px;min-width:0;background:var(--bg3);border:1px solid var(--line);border-radius:6px;padding:3px 7px}
+.tl-slot-empty{opacity:.75}
+.tl-slot .tl-slot-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 时间轴：左侧 sticky 行标签 + 右侧横向滚动；行高固定，两侧逐行对齐 */
+.tl-wrap{display:flex;align-items:flex-start;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--bg)}
+.tl-labels{flex:none;width:148px;position:sticky;left:0;z-index:2;background:var(--bg2);border-right:1px solid var(--line)}
+.tl-scroll{flex:1;min-width:0;overflow-x:auto;overflow-y:hidden}
+.tl-canvas{position:relative}
+.tl-lbl{height:20px;line-height:20px;font-size:11.5px;color:var(--fg2);padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
+.tl-lbl-ruler{background:var(--bg3);color:var(--fg3);height:24px;line-height:24px}
+/* Q41 / R-U2：角色组容器（左侧 = 角色名列 + 轴名列，右侧 = 该角色全部可见轴行）；
+   组高 = 可见轴行数 × 20px，左右两列逐行对齐；组与组之间 2px 粗分隔线（第一组靠时间尺的 1px 分隔）。 */
+.tl-cgrp{position:relative}
+.tl-labels .tl-cgrp{display:flex;align-items:stretch}
+.tl-labels .tl-cgrp+.tl-cgrp,.tl-canvas .tl-cgrp+.tl-cgrp{border-top:2px solid var(--line2)}
+.tl-charname{flex:none;width:52px;display:flex;align-items:center;justify-content:center;text-align:center;word-break:break-all;font-weight:600;font-size:11px;line-height:1.15;padding:0 3px;border-left:3px solid var(--line2);background:var(--bg3);color:var(--fg)}
+.tl-lane-col{flex:1;min-width:0}
+.tl-lbl-lane{display:flex;align-items:center;gap:3px}
+.tl-fold{background:none;border:0;padding:0 2px;color:var(--fg3);cursor:pointer;font-size:11px;line-height:1}
+.tl-fold:hover{color:var(--acc)}
+.tl-fold-sp{display:inline-block;width:13px}
+/* 行：段在行内；行自身 z-index 高于主刻度竖线层（Q40：竖线不能盖住轴内容、不拦截鼠标） */
+.tl-row{position:relative;z-index:1;height:20px;border-bottom:1px solid rgba(47,52,61,.55);background:linear-gradient(180deg,rgba(255,255,255,.012),rgba(0,0,0,.05))}
+.tl-ruler{height:24px;background:var(--bg3);border-bottom:1px solid var(--line2)}
+.tl-tick{position:absolute;top:3px;font-size:10.5px;color:var(--fg3);font-family:Consolas,monospace;border-left:1px solid var(--line2);padding-left:3px;height:18px;line-height:18px}
+/* Q40：子刻度（短标记、不标数字）；主刻度竖线层（绝对定位铺满画布、在段内容下层、不拦截鼠标） */
+.tl-tick-minor{position:absolute;bottom:0;width:0;height:5px;border-left:1px solid rgba(120,130,150,.45)}
+.tl-gridlines{position:absolute;inset:0;pointer-events:none;z-index:0}
+.tl-vline{position:absolute;top:0;bottom:0;width:0;border-left:1px solid rgba(120,130,150,.22)}
+/* Q51 / R-U5：动作轴段内的 hitmark 竖线（投射物 = 发射帧）：1–2px 高饱和品红 + 白色 halo，
+   绝对定位撑满段高、不拦截鼠标；z-index:1 低于文字容器 .tl-seg-txt 的 z-index:2，
+   保证竖线永远画在文字下层、不遮挡文字（文字是深色 #0d1014，品红 + 白描边对比明显）。
+   竖线 left 用相对段宽的百分比（ui_timeline.js 的 tlHmLineHtml），缩放只改段宽、无需重算。 */
+.tl-hmline{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff2bd6;box-shadow:0 0 0 1px rgba(255,255,255,.85);pointer-events:none;z-index:1}
+/* Q57：增益轴段内的「效果自身命中」竖线（来自 TL_FXHITS，轴聚合写在 buf 段 hitmarks 上）。
+   橙色系与动作命中的品红区分；只覆盖底色 + 白 halo，几何 / z-index:1 / pointer-events:none /
+   文字下层（.tl-seg-txt z-index:2）全部继承 .tl-hmline，保证仍然不拦截鼠标、不盖住文字。 */
+.tl-hmline-fx{background:#ff9f1c;box-shadow:0 0 0 1px rgba(255,255,255,.85)}
+/* 段文字容器：position:relative + 更高 z-index，把文字抬到 hitmark 竖线之上（Q51 硬性要求） */
+.tl-seg-txt{position:relative;z-index:2}
+/* 段：绝对定位；文字按宽度截断（由 JS 决定显示到第几段） */
+.tl-seg{position:absolute;top:2px;height:16px;border-radius:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;line-height:16px;padding:0 3px;color:#0d1014;cursor:default;box-sizing:border-box;border:1px solid rgba(0,0,0,.25)}
+.tl-seg-command{background:var(--line2);color:var(--fg)}
+.tl-seg-bad{outline:1px solid var(--err);outline-offset:-1px}
+.tl-seg-retry{box-shadow:inset 0 0 0 1px var(--warn)}
+.tl-seg-trunc{border-right:2px dashed var(--fg3)}
+.tl-seg-hit{box-shadow:inset 0 -2px 0 rgba(255,255,255,.28)}
+/* 虚拟受击动作（Q37 / R-H9）：受击硬直是模拟器“凑”出来的独立动作段，用红色系与粗边框醒目标出；
+   轻 / 重受击用不同深浅，被击败段灰红。轴侧尚未定 flags 命名时，UI 按防御式判断（见 ui_timeline.js）。 */
+.tl-seg-hitstun{background:#c0392b;color:#fff2f0;border-left:3px solid #ff9a9a}
+.tl-seg-hitstun-light{background:#e06a5a;color:#24100d;border-left-style:dashed}
+.tl-seg-hitstun-heavy{background:#8f1f18;color:#ffe6e2}
+.tl-seg-death{background:#5a3a3a;color:#ffd6d6;opacity:.85;border-right:2px dashed #ff9a9a}
+.tl-seg-judge{background:rgba(255,209,102,.32);outline:1px dashed #ffd166;outline-offset:-2px}
+.tl-seg-shield{background:rgba(111,179,255,.32);box-shadow:inset 0 0 0 1px #6fb3ff}
+.tl-seg-invincible{background:rgba(255,224,138,.32);box-shadow:inset 0 0 0 1px #ffe08a}
+.tl-seg-superarmor{background:rgba(185,140,255,.32);box-shadow:inset 0 0 0 1px #b98cff}
+/* 指令轴里的「决策」段（轴聚合 B）：浅色低饱和 + 虚线边框，与指令段区分 */
+.tl-seg-decision{background:rgba(90,169,255,.16);color:var(--fg2);border-style:dashed;border-color:rgba(90,169,255,.6)}
+/* CD 轴 R-H4 重置（受击打断发生在首个 hitmark/效果前）：CD 段修剪并加醒目右边界 */
+.tl-seg-reset{box-shadow:inset 0 0 0 2px #ff9a9a;border-right:2px dashed #ff9a9a}
+/* 持续冲刺独立动作段（Q43 / R-N5）：轻量虚线描边，段底色仍用元素色 */
+.tl-seg-sprint{outline:1px dashed rgba(255,255,255,.45);outline-offset:-1px}
+/* Q96 / R-U14：指令轴同一行里「决策」段的图层低于指令（动作）段。
+   背景：指令段极短（≈0 持续）时 tgSegHtml 强制最小宽 1.5px 会向右侧伸出，而其后的决策段在 DOM 中更晚；
+   两者绝对定位、无 z-index 时 DOM 后者（决策段）压在指令段上 → 悬停命中决策段，读不到动作 tooltip。
+   这里给指令段 z-index:2、决策段 z-index:1（决策段同时带 .tl-seg-command 类，用 .tl-seg.tl-seg-decision
+   更高特异性覆盖）；重叠处鼠标命中指令段（指令段 tooltip 优先），决策段未被覆盖处仍可正常悬停。
+   悬停高亮 .tl-seg:hover{z-index:3} 保留：悬停谁就抬谁。 */
+.tl-seg-command{z-index:2}
+.tl-seg.tl-seg-decision{z-index:1}
+/* v0.43-2：动作轴显式 stacking。真实动作/有扣血受击/硬直/被击败等 action 段 z-index:1；
+   实际未扣血的受击段（no-hp-drop → .tl-seg-hit-low）z-index:0 压到行内最低可见层，仍在行背景之上、
+   不离开 action 行。低层悬停也不抬升（更高特异性覆盖通用 :hover），重叠区指针命中的是上层真实动作，
+   低层仅露出区域可悬停查看 title；不使用负 z-index，避免被 .tl-row 的 stacking context/背景遮掉。 */
+.tl-seg-action{z-index:1}
+.tl-seg.tl-seg-hit-low{z-index:0}
+.tl-seg:hover{filter:brightness(1.18);z-index:3}
+.tl-seg.tl-seg-hit-low:hover{z-index:0}
+/* 已折叠类别的展开入口 */
+.tl-foldtray{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px}
+.tl-foldtray .chip{font-size:11.5px}
+/* 空状态 */
+.tl-empty{padding:20px 0;text-align:center}
+/* 提示与警告（Q34）：默认收起，展开 / 收起只切换 DOM 可见性，不重新模拟 */
+.tl-diag-head{margin-top:8px}
+.tl-diag-toggle{background:none;border:0;padding:2px 0;color:var(--fg2);cursor:pointer;font-size:12px}
+.tl-diag-toggle:hover{color:var(--acc)}
+.tl-diag-list{margin-top:2px}
+/* 提示与警告里的时间轴时刻标签（秒 / 帧）：行首小标签，等宽字体，不抢正文 */
+.tl-diag-time{color:var(--fg3);font-family:ui-monospace,Consolas,"Cascadia Mono",monospace;font-size:11.5px;margin-right:2px;white-space:nowrap}
+/* 底部免责声明（Q38 / R-H10）：永远可见、不可收起，不参与 tlSimKey / 折叠状态 */
+.tl-disclaimer{margin-top:8px;font-weight:600;line-height:1.55}
+/* 摘要 */
+.tl-summary{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.tl-sumitem{font-size:12px;color:var(--fg2)}
+.tl-sumitem b{color:var(--fg);font-weight:600}
+/* 设置表单 */
+.tl-settings{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.tl-set-group{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tl-set-name{color:var(--fg2);white-space:nowrap}
+.tl-set{white-space:nowrap}
+.tl-num{width:64px;padding:2px 5px}
+.tl-set-group .tl-num{width:64px}
+.tl-divider{display:inline-block;width:1px;height:16px;background:var(--line2);margin:0 2px}
+/* 角色动作时序参考：卡片内只读区，宽表在自身容器内横向滚动，首列保持可见 */
+.tref-details>summary{color:var(--acc)}
+.tref-box{margin-top:3px;padding:8px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.tref-context{font-size:12px;color:var(--fg2);margin-bottom:6px}
+.tref-cats{display:flex;flex-wrap:wrap;gap:6px;margin:3px 0 9px}
+.tref-cats .chip{padding:3px 9px}
+.tref-block+.tref-block{margin-top:11px}
+.tref-tabletitle{font-size:12px;font-weight:600;color:var(--fg2);margin:0 0 4px}
+.tref-tablewrap{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg2)}
+.tref-table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:12px}
+.tref-table th,.tref-table td{padding:5px 9px;vertical-align:top;border-bottom:1px solid var(--line)}
+.tref-table thead th{white-space:nowrap;color:var(--fg);background:var(--bg3);position:sticky;top:0;z-index:2}
+.tref-table tbody tr:last-child th,.tref-table tbody tr:last-child td{border-bottom:0}
+.tref-table th.tref-rowhead,.tref-table td.tref-rowhead{position:sticky;left:0;top:auto;z-index:1;min-width:168px;max-width:260px;white-space:normal;text-align:left;font-weight:500;color:var(--fg2);background:var(--bg3);border-right:1px solid var(--line2);box-shadow:1px 0 0 var(--line)}
+.tref-table th.tref-corner{left:0;z-index:3;color:var(--fg2);background:var(--bg3);border-right:1px solid var(--line2);box-shadow:1px 0 0 var(--line)}
+.tref-table td.tref-val{white-space:nowrap;color:var(--fg);font-variant-numeric:tabular-nums}
+.tref-table tr:hover td.tref-val{background:#1d2128}
+.tref-table tr.tref-secondary th.tref-rowhead{color:var(--fg3);font-weight:400;background:var(--bg2)}
+.tref-table tr.tref-secondary td.tref-val{color:var(--fg2)}
+.tref-actname{display:inline-block}
+.tref-cond{font-weight:400;color:var(--fg3);font-size:11px;line-height:1.35;max-width:190px;white-space:normal;margin-top:2px}
+.tref-time{white-space:nowrap}
+.tref-fr{color:var(--fg3);font-size:11.5px}
+.tref-none{color:var(--fg3)}
+.tref-count{font-variant-numeric:tabular-nums}
+.tref-fallback-table{width:100%;min-width:0}
+.tref-empty{padding:7px 9px;border:1px dashed var(--line2);border-radius:6px;background:var(--bg2);color:var(--fg2);font-size:12px}
+.tref-footnote{margin-top:7px;color:var(--fg3);font-size:11.5px;line-height:1.55}
+.tref-footnote>div+div{margin-top:2px}
 </style>
 </head>
 <body>
@@ -148,6 +285,7 @@ details summary:hover{color:var(--fg)}
     <div class="pane" id="paneInfo"></div>
     <div class="pane hidden" id="paneActions"></div>
     <div class="pane hidden" id="panePreview"></div>
+    <div class="pane hidden" id="paneTimeline"></div>
     <div class="side" id="side"></div>
   </div>
   <div class="footerbar">

@@ -15,9 +15,9 @@ const COND_FUNCTIONS = [
   { name: 'count', arity: [0, 3], ret: 'number', cn: '目标动作在时间区间内的执行次数（不填参数时指本动作）', def: 'count=0' },
   { name: 'last-exec', arity: [1, 3], ret: 'bool', cn: 'since 的布尔版：last-exec(秒) = since()>秒（从未执行时直接返回第二个参数，默认 true）', def: 'last-exec(5)' },
   { name: 'last-check', arity: [0, 0], ret: 'number', cn: '距上次战斗结束检查的秒数', def: 'last-check>3' },
-  { name: 'q-ready', arity: [0, 1], ret: 'bool', cn: '元素爆发是否就绪（OCR 识别；不填角色时指本动作的角色，通用动作则退化为“队伍中任意角色就绪”）', def: 'q-ready' },
-  { name: 'e-ready', arity: [0, 1], ret: 'bool', cn: '元素战技是否就绪（CD 记录推算；通用动作下恒为 false）', def: 'e-ready' },
-  { name: 'e-cd', arity: [0, 1], ret: 'number', cn: '元素战技剩余冷却秒数（0 表示就绪）', def: 'e-cd<2' },
+  { name: 'q-ready', arity: [0, 1], ret: 'bool', cn: '元素爆发是否就绪（OCR 识别；不填角色时指本动作的角色；动作未指定角色时按 BGI 空名匹配不到任何角色 → 恒 false）', def: 'q-ready' },
+  { name: 'e-ready', arity: [0, 1], ret: 'bool', cn: '元素战技是否就绪（CD 记录制：无记录/通用动作/未知角色均视为就绪 true）', def: 'e-ready' },
+  { name: 'e-cd', arity: [0, 1], ret: 'number', cn: '元素战技剩余冷却秒数（0 表示就绪；通用动作/未知角色/无记录均返回 0）', def: 'e-cd<2' },
   { name: 'low-hp', arity: [0, 0], ret: 'bool', cn: '当前出战角色是否低血量', def: 'low-hp' },
   { name: 'onfield', arity: [0, 0], ret: 'bool', cn: '本动作的角色是否已在场上（通用动作恒 false）', def: 'onfield()' },
   { name: 'in-party', arity: [1, 1], ret: 'bool', cn: '角色是否在队伍中（参数必须是裸角色名；本编辑器的队友条件走专门通道，一般不手写它）', def: 'in-party(芙宁娜)' },
@@ -682,8 +682,9 @@ function condValidate(text, opts) {
         const slot = fn.name === 'last-exec' ? 2 : 0;
         const a = n.args[slot];
         if (a) {
-          if (a.type === 'ident' && o.actionNames && !o.actionNames.some(x => String(x).toLowerCase() === a.lower)) {
-            errors.push(`引用了不存在的动作名「${a.name}」（动作名必须与本策略中已声明的 name 完全一致，拼错会让条件恒为 false）`);
+          const refName = (a.type === 'ident' || (a.type === 'call' && (!a.args || a.args.length === 0))) ? a.name : '';
+          if (refName && o.actionNames && !o.actionNames.some(x => String(x).toLowerCase() === String(refName).toLowerCase())) {
+            errors.push(`引用了不存在的动作名「${refName}」（动作名必须与本策略中已声明的 name 完全一致；BGI 会抛错并让整条条件恒为 false）`);
           }
           if (a.type === 'number' && o.knownIndexes && !o.knownIndexes.has(a.value)) {
             warnings.push(`引用了 index=${a.value}，但本策略中不存在该编号的动作`);
@@ -691,10 +692,13 @@ function condValidate(text, opts) {
         }
       }
       if (fn.name === 'q-ready' && n.args.length === 0 && !o.currentAction?.character) {
-        warnings.push('通用动作（character 为空）里的 q-ready 会退化为“队伍中任意角色 Q 就绪”，不一定是你想要的效果');
+        warnings.push('通用动作（character 为空）里的 q-ready 按 BGI 恒为 false（空角色名匹配不到任何角色）；要判断某角色请写 q-ready(角色名)');
       }
       if (fn.name === 'e-ready' && n.args.length === 0 && !o.currentAction?.character) {
-        warnings.push('通用动作（character 为空）里的 e-ready 恒为 false');
+        warnings.push('通用动作（character 为空）里的 e-ready 按 BGI 恒为 true（空角色名没有 E CD 记录 → 就绪），通常不是你想要的效果');
+      }
+      if (fn.name === 'e-cd' && n.args.length === 0 && !o.currentAction?.character) {
+        warnings.push('通用动作（character 为空）里的 e-cd 按 BGI 恒为 0（空角色名没有 E CD 记录）');
       }
       if (fn.name === 'onfield' && !o.currentAction?.character) {
         warnings.push('通用动作（character 为空）里的 onfield() 恒为 false');
@@ -857,4 +861,211 @@ function condCollectConversions(ast, actionNames) {
 
   walk(ast, 'bool');
   return out;
+}
+
+/* ============================================================================
+ * 条件求值器（时间轴模拟器专用；**只追加在文件末尾，未改动上面的解析/释义代码**）
+ * ============================================================================
+ * 复用 condParse 产出的 AST，按 BetterGI ConditionEvaluator 的语义求值：
+ *   - 布尔 ↔ 数值隐式转换：true=1 / false=0；**数值 > 0 为真**（BGI `ToBool(double) = d > 0`，负数/0/NaN 为假）；
+ *   - 没有 == != >= <= %，比较只有 > < =；
+ *   - 空表达式（ast=null）恒为 true。
+ *
+ * condEval(ast, env) 的 env 由 timeline_sched.js 构造（都是“当前时刻”的快照）：
+ *   {
+ *     t: number,                  // 距开战秒数（t() 用）
+ *     nowMs: number,              // 绝对模拟毫秒（diagnostics 用）
+ *     actionIndex: number|null,   // 当前条目对应的动作 index（since()/count() 不填参数时用）
+ *     actionName: string,
+ *     character: string,          // 当前条目指定的角色（'' = 当前角色）
+ *     sinceSec(ref): number,      // ref = {self:true} | {index} | {name}；从未执行 → Infinity
+ *     countInRange(ref, startSec, endSec): number,
+ *     lastCheckSec(): number,     // 距上次战斗结束检测；从未检测 → Infinity
+ *     qReady(nameOrEmpty): boolean,
+ *     eReady(nameOrEmpty): boolean,
+ *     eCdSec(nameOrEmpty): number,
+ *     lowHp(): boolean,
+ *     isOnfield(): boolean,
+ *     inParty(name): boolean,
+ *     unknown(name): boolean|number,   // 未知检测：按古树分布取样并记录诊断（调度器统计耗时）
+ *   }
+ */
+function condEvalTruthy(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v > 0;   // BGI ToBool(double d) => d > 0
+  return false;                               // BGI ToBool 只接受 bool/double，其余一律 false
+}
+
+/* 说明（v0.27 条件表达式与 BGI 对齐）：动作引用解析完全按 ConditionEvaluator.ResolveTarget：
+ *   · 纯数字 → 序号（int 截断）；
+ *   · 裸名称 / 零参数调用 → 必须已声明为策略动作名（否则抛错 → 整条条件按 false，BGI 注释明确拒绝“拼错名
+ *     被当作从未执行”）；名称匹配大小写不敏感；
+ *   · 其它表达式 → 先求值再 ToNumber → int 截断为序号；
+ *   · 缺省（不传参）→ 严格指代当前动作（动作序号 + 动作名都要匹配；由调度器 env 实现）。 */
+function condEvalActionRef(node, ev, numberOf, knownSet) {
+  if (!node) return { self: true };
+  if (node.type === 'number') return { index: Math.trunc(numberOf(node.value)) };
+  if (node.type === 'ident') return condEvalNamedRef(node.name);
+  if (node.type === 'call' && (!node.args || node.args.length === 0)) return condEvalNamedRef(node.name);
+  return { index: Math.trunc(numberOf(ev(node))) };
+  function condEvalNamedRef(name) {
+    if (knownSet && !knownSet.has(String(name || '').toLowerCase())) {
+      throw new Error(`未知动作名称：${name}（按名称查询必须使用本策略已声明的动作名）`);
+    }
+    return { name };
+  }
+}
+
+function condEval(ast, env) {
+  const e = env || {};
+  // 本策略已声明动作名（大小写不敏感）；仅用于 since/count/last-exec 的按名称查询校验（BGI ResolveTarget）。
+  // 旧调用方/单测 env 未提供时保持宽松（不做未知名称抛错），调度器 env 必须提供。
+  const knownSet = (() => {
+    const k = e.knownActionNames;
+    if (!k) return null;
+    const arr = (typeof k[Symbol.iterator] === 'function') ? Array.from(k) : [];
+    return new Set(arr.map((x) => String(x || '').toLowerCase()));
+  })();
+  /** 调 env 上的方法；也兼容环境直接给值（env.t=10 / env.lowHp=true 这种） */
+  const callEnv = (fn, def, args) => {
+    const v = e[fn];
+    if (typeof v === 'function') return v.apply(e, args || []);
+    if (v !== undefined && v !== null && typeof v !== 'object') return v;
+    return def;
+  };
+  const lastCheckValue = () => {
+    const v = e.lastCheckSec;
+    if (typeof v === 'function') return Number(v.call(e));
+    if (typeof v === 'number') return v;
+    if (typeof e.lastCheck === 'number') return e.lastCheck;
+    if (typeof e.lastCheckMs === 'number' && typeof e.nowMs === 'number') return (e.nowMs - e.lastCheckMs) / 1000;
+    return Number.POSITIVE_INFINITY;
+  };
+  const sinceOf = (ref) => callEnv('sinceSec', Number.POSITIVE_INFINITY, [ref]);
+  const countOf = (ref, a, b) => callEnv('countInRange', 0, [ref, a, b]);
+
+  function ev(node) {
+    if (!node) return true; // 空表达式恒真
+    switch (node.type) {
+      case 'number': return node.value;
+      case 'bool': return node.value;
+      case 'ident': {
+        // 裸标识符：零参数函数（t / since / e-ready …）；未知标识符按“未知检测”处理并返回 false
+        return ev({ type: 'call', name: node.name, lower: node.lower, args: [] });
+      }
+      case 'unary': {
+        if (node.op === '!') return !condEvalTruthy(ev(node.operand));
+        return -numberOf(ev(node.operand));
+      }
+      case 'binary': {
+        const op = node.op;
+        if (op === '&&') return condEvalTruthy(ev(node.left)) && condEvalTruthy(ev(node.right));
+        if (op === '||') return condEvalTruthy(ev(node.left)) || condEvalTruthy(ev(node.right));
+        if (op === '>') return numberOf(ev(node.left)) > numberOf(ev(node.right));
+        if (op === '<') return numberOf(ev(node.left)) < numberOf(ev(node.right));
+        if (op === '=') return Math.abs(numberOf(ev(node.left)) - numberOf(ev(node.right))) < 0.0001;
+        const l = numberOf(ev(node.left));
+        const r = numberOf(ev(node.right));
+        if (op === '+') return l + r;
+        if (op === '-') return l - r;
+        if (op === '*') return l * r;
+        if (op === '/') return r !== 0 ? l / r : 0;   // BGI：除数为 0 → 0（不产生 NaN/Infinity）
+        return false;
+      }
+      case 'call': return evalCall(node);
+      default: return false;
+    }
+  }
+
+  function numberOf(v) {
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (typeof v === 'number') return v;
+    return 0;
+  }
+
+  function evalCall(node) {
+    const lower = String(node.lower || node.name || '');
+    const args = node.args || [];
+    // 角色参数缺省 = 当前条目指定的角色（由 env.character 提供；两者都没有时由 env 自己退化）
+    const charArg = () => {
+      const n = argName(args[0]);
+      return n || String(e.character || '');
+    };
+    switch (lower) {
+      case 't': return typeof e.t === 'number' ? e.t : numberOf(callEnv('t', 0));
+      case 'battle-time': {
+        if (args.length < 1) return false;            // BGI：参数不足 → false
+        const th = numberOf(ev(args[0]));
+        const gt = args.length > 1 && args[1].type === 'bool' ? args[1].value : true;
+        const t = typeof e.t === 'number' ? e.t : numberOf(callEnv('t', 0));
+        return gt ? t > th : t < th;
+      }
+      case 'since': {
+        return sinceOf(condEvalActionRef(args[0], ev, numberOf, knownSet));
+      }
+      case 'count': {
+        const ref = condEvalActionRef(args[0], ev, numberOf, knownSet);
+        if (args.length <= 1) return countOf(ref, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+        const start = numberOf(ev(args[1]));
+        if (args.length === 2) return countOf(ref, start, Number.POSITIVE_INFINITY);
+        const end = numberOf(ev(args[2]));
+        return countOf(ref, start, end);
+      }
+      case 'last-exec': {
+        if (args.length < 1) return false;            // BGI：参数不足 → false
+        // last-exec(秒数[, 比较方向 true=> / false=<][, 动作])：从未执行时直接返回第二个参数（默认 true）
+        const th = numberOf(ev(args[0]));
+        const gt = args.length > 1 && args[1].type === 'bool' ? args[1].value : true;
+        const ref = condEvalActionRef(args[2], ev, numberOf, knownSet);
+        const sec = sinceOf(ref);
+        if (!isFinite(sec)) return gt;
+        return gt ? sec > th : sec < th;
+      }
+      case 'last-check': return numberOf(lastCheckValue());
+      case 'q-ready': {
+        return condEvalTruthy(callEnv('qReady', false, [charArg()]));
+      }
+      case 'e-ready': {
+        // BGI EvalEReady：目标为空串（通用动作）时 IsReady("") 仍返回 true（记录制：无记录=就绪）
+        return condEvalTruthy(callEnv('eReady', true, [charArg()]));
+      }
+      case 'e-cd': {
+        // BGI EvalECd：目标为空串/未知角色 → GetRemainingCd 返回 0
+        return numberOf(callEnv('eCdSec', 0, [charArg()]));
+      }
+      case 'low-hp': return condEvalTruthy(callEnv('lowHp', false));
+      case 'onfield': return condEvalTruthy(callEnv('isOnfield', false));
+      case 'in-party': {
+        const name = argName(args[0]);
+        if (!name) return false;
+        return condEvalTruthy(callEnv('inParty', false, [name]));
+      }
+      case 'min': {
+        if (!args.length) return 0;
+        let m = Number.POSITIVE_INFINITY;
+        for (const a of args) m = Math.min(m, numberOf(ev(a)));
+        return m;
+      }
+      case 'max': {
+        if (!args.length) return 0;
+        let m = Number.NEGATIVE_INFINITY;
+        for (const a of args) m = Math.max(m, numberOf(ev(a)));
+        return m;
+      }
+      default: {
+        // 未知检测/未知函数：按古树分布取样（耗时计入本轮决策），并只提示一次；结果按 false 处理
+        return condEvalTruthy(callEnv('unknown', false, [node.name || lower]));
+      }
+    }
+  }
+
+  /** 角色参数：裸角色名（ident）/ 动作名（零参数 call）；没有参数返回 '' */
+  function argName(node) {
+    if (!node) return '';
+    if (node.type === 'ident') return node.name;
+    if (node.type === 'call' && (!node.args || node.args.length === 0)) return node.name;
+    return '';
+  }
+
+  return ev(ast);
 }

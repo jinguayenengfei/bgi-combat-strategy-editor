@@ -1,0 +1,778 @@
+{
+  "version": 2,
+  "note": "效果名人工复核覆盖表（v0.18 → v0.21 收束）。entries = 用户明确确认的效果名/分类（status=confirmed 标「✅（用户复核确认）」；可选 conclusion 覆盖结论）；otherEntries = 用户明确确认按「其他」处理、不显示的状态键（构建期置 cat=其他 并按规则1/5 同口径转其他 + offAxis）。确定性数据：构建期按 (gk, raw status_key) 命中后覆盖分类/名称/结论/重点复核标记。格式变更需同步 tools/check_timeline_data.mjs 的断言。",
+  "confirmedAt": "2026-12-11",
+  "entries": [
+    {
+      "gk": "amber",
+      "raw": "2",
+      "cat": "召唤物",
+      "name": "爆弹玩偶",
+      "status": "confirmed",
+      "evidence": "规则1：E 天赋（爆弹玩偶）没有任何持续时间词条，但 E 生成召唤物 → 直接用 E 天赋名（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "escoffier",
+      "raw": "escoffier-skill",
+      "cat": "E",
+      "name": "低温冷藏模式",
+      "status": "confirmed",
+      "evidence": "规则2 近邻容差：E 标签「低温冷藏模式持续时间」20s=1200 帧 vs 数据 1318 帧，差 118 帧（<2s；1200 帧无其他状态键对应）→ 采信「低温冷藏模式」、分类 E（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "escoffier",
+      "raw": "escoffier-a1",
+      "cat": "T4",
+      "name": "康复食疗",
+      "status": "confirmed",
+      "evidence": "规则2 近邻容差：T4 正文「康复食疗」9s=540 帧 vs 数据 625 帧，差 85 帧（≤ 源动作 burst al=110）→ 分类 T4、名称「康复食疗」（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "lumineelectro",
+      "raw": "abundance-amulet",
+      "cat": "E",
+      "name": "雷影剑",
+      "status": "confirmed",
+      "evidence": "规则3：数据 6s 对上 E 天赋自身的通用「持续时间」条目（6s=360 帧），不是「丰穰勾玉」的 15s → 分类 E、用 E 天赋名「雷影剑」（用户 2026-12-09 复核确认；英文精确匹配到「丰穰勾玉」也可接受，优先天赋名）"
+    },
+    {
+      "gk": "aetherelectro",
+      "raw": "abundance-amulet",
+      "cat": "E",
+      "name": "雷影剑",
+      "status": "confirmed",
+      "optional": true,
+      "evidence": "同 lumineelectro::abundance-amulet（aether 为荧的镜像数据，当前构建只取 lumine*；保留该条以便数据源切换时仍然正确）（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "durin",
+      "raw": "denial-of-darkness",
+      "cat": "E",
+      "name": "黑度之否",
+      "status": "confirmed",
+      "evidence": "规则3：E 天赋正文「并进入<color>黑度之否</color>状态，持续30秒」→ 英文 Denial of Darkness ↔ 状态键精确匹配；分类 E（用户 2026-12-09 复核确认；A/E 均可、用户倾向 E）"
+    },
+    {
+      "gk": "durin",
+      "raw": "confirmation-of-purity",
+      "cat": "E",
+      "name": "白化之是",
+      "status": "confirmed",
+      "evidence": "规则3：E 天赋正文「并进入<color>白化之是</color>状态，持续30秒」→ 英文 Confirmation of Purity ↔ 状态键精确匹配；分类 E（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "durin",
+      "raw": "durin-burst-white",
+      "cat": "Q",
+      "name": "白焰之龙",
+      "status": "confirmed",
+      "evidence": "Q 天赋 label「白焰之龙持续时间」20s=1200 帧 vs 数据 1230 帧，30 帧差是 gcsim 计时起点与游戏实际释放起点的偏差，保留；英文 Dragon of White Flame ↔ 状态键匹配（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "durin",
+      "raw": "durin-burst-black",
+      "cat": "Q",
+      "name": "黑蚀之龙",
+      "status": "confirmed",
+      "evidence": "2026-12-09 补提取的「黑度之否」状态 Q 变体：非「黑度之否」状态放 Q 显示白焰之龙；Q 天赋有「白焰之龙 / 黑蚀之龙」两个 20s label，本变体 status_contexts 含 denial-of-darkness（黑度之否）→ 黑形态对应「黑蚀之龙」（英文 Dragon of Dark Decay）。用户明确描述过的杜林案例补全（用户复核确认）"
+    },
+    {
+      "gk": "durin",
+      "raw": "durin-a1-black",
+      "cat": "其他",
+      "name": "光灵遵神数显现",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A3：键名冲突按「其他」处理、不显示；名称仅保留在复核表便于排查 BUG（原新增数据待复核已确认）"
+    },
+    {
+      "gk": "columbina",
+      "raw": "columbina-gravity",
+      "cat": "其他",
+      "status": "confirmed",
+      "evidence": "规则5：无匹配内容（可能与「引力爆发」机制有关但无时间说明），且 120 帧 < 该角色所有天赋明确写出的最短时间 → 转「其他」不显示（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "columbina",
+      "raw": "columbina-q-buff",
+      "cat": "其他",
+      "status": "confirmed",
+      "evidence": "规则5：与 Q 天赋说明中的时间都不匹配、时间太短（72 帧，可能是 BUFF 间隔/机制时间）→ 转「其他」不显示（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "tartaglia",
+      "raw": "riptide",
+      "cat": "A",
+      "name": "断流",
+      "status": "confirmed",
+      "evidence": "规则4：gcsim 直接采用 A+B 计算结果的时长不做语义推导——断流 18s = 普攻天赋「断流持续时间」10s + T4「断流效果的持续时间延长8秒」（1080 帧）；保留名称「断流」（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "ineffa",
+      "raw": "birgitta",
+      "cat": "E",
+      "name": "薇尔琪塔",
+      "status": "confirmed",
+      "evidence": "双 E/Q 词条按词条挂载判分类（Q56③）：状态出现在 E/Q，E 天赋里有「Birgitta 持续时间」标签，英文 Birgitta 与状态键精确匹配（分 1.00）→ 分类 E、名称「薇尔琪塔」（用户 2026-12-09 复核确认）"
+    },
+    {
+      "gk": "emilie",
+      "raw": "lumidouce-scent-reset",
+      "cat": "其他",
+      "name": "香氛演绎",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见1：`lumidouce-scent-reset` 与 `lumidouce-arkhe-cd` 都转「其他」、无需显示"
+    },
+    {
+      "gk": "emilie",
+      "raw": "lumidouce-arkhe-cd",
+      "cat": "其他",
+      "name": "撷萃调香",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见1：`lumidouce-scent-reset` 与 `lumidouce-arkhe-cd` 都转「其他」、无需显示"
+    },
+    {
+      "gk": "sigewinne",
+      "raw": "2",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "sigewinne",
+      "raw": "3",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "luminehydro",
+      "raw": "3",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "luminehydro",
+      "raw": "5",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "luminehydro",
+      "raw": "7",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "luminehydro",
+      "raw": "9",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：那维莱特/希格雯/旅行者（水）的 878 帧召唤物实际上是同一种召唤物「源水之滴」"
+    },
+    {
+      "gk": "zhongli",
+      "raw": "25",
+      "cat": "岩造物",
+      "name": "岩脊",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：钟离岩造物确认是「岩脊」，分类回岩造物；天赋只提及存在/生成、无任何有名称的持续时间"
+    },
+    {
+      "gk": "zhongli",
+      "raw": "49",
+      "cat": "岩造物",
+      "name": "岩脊",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见2：钟离岩造物确认是「岩脊」，分类回岩造物；天赋只提及存在/生成、无任何有名称的持续时间"
+    },
+    {
+      "gk": "citlali",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "茜特菈莉",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "mavuika",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "玛薇卡",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "mualani",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "玛拉妮",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "iansan",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "伊安珊",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "varesa",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "瓦雷莎",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "chasca",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "恰斯卡",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "ifa",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "伊法",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "xilonen",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "希诺宁",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "kinich",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "基尼奇",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "luminepyro",
+      "raw": "nightsoul-blessing",
+      "cat": "夜魂加持",
+      "name": "旅行者（火）",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见8（补充确认）：命中 nightsoul-blessing 的状态键一律划分到「夜魂加持」分类、在增益轴单独显示；4 段命名第 2 段只放角色名（避免与第 1 段类别前缀重复），即显示为「夜魂加持 · 角色名 · 时长」"
+    },
+    {
+      "gk": "aloy",
+      "raw": "rushingice",
+      "cat": "E",
+      "name": "冰驰",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：源动作唯一、天赋无“持续时间”表述之外的可信名称、结束条件已从 gcsim 源码确认（aloy/skill.go）→ 恢复 E·冰驰、600 帧"
+    },
+    {
+      "gk": "citlali",
+      "raw": "opal-fire-state",
+      "cat": "E",
+      "name": "白燧",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：结束条件已从 gcsim 源码确认（citlali/skill.go，夜魂≥50 进入、点耗尽/夜魂结束而移除）→ 恢复 E·白燧"
+    },
+    {
+      "gk": "sigewinne",
+      "raw": "sigewinne-skill",
+      "cat": "E",
+      "name": "弹跳水疗法",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：按状态键硬分类恢复原分类 E；实际结束条件=5 次弹跳（gcsim sigewinne/skill.go，引擎规则表按弹跳帧排期）"
+    },
+    {
+      "gk": "luminepyro",
+      "raw": "travelerpyro-e",
+      "cat": "E",
+      "name": "流火剑",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：按状态键硬分类恢复原分类 E；实际结束条件=随夜魂加持结束（gcsim traveler/common/pyro/skill.go）"
+    },
+    {
+      "gk": "sethos",
+      "raw": "sethos-a4",
+      "cat": "T5",
+      "name": "砂王的赐礼",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3/7：按状态键硬分类（a4→T5）恢复原分类；实际结束条件=首次命中后 5s 窗口（gcsim sethos/asc.go）"
+    },
+    {
+      "gk": "dahlia",
+      "raw": "Radiant Psalter (Shield)",
+      "cat": "护盾",
+      "name": "圣眷护盾",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：源动作唯一、结束条件已从 gcsim 源码确认（dahlia/burst.go + shield.go）→ 保留护盾、实际时长 720 帧（C4 900）"
+    },
+    {
+      "gk": "kinich",
+      "raw": "kinich-c4-dmgp",
+      "cat": "其他",
+      "name": "蜂鸟之羽",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；永久攻击模组（kinich/cons.go），不是可展示的时长效果"
+    },
+    {
+      "gk": "nilou",
+      "raw": "nilou-c6-cd",
+      "cat": "其他",
+      "name": "断霜的弦歌",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；永久 StatMod（nilou/cons.go），不是可展示的时长效果"
+    },
+    {
+      "gk": "nilou",
+      "raw": "nilou-c6-cr",
+      "cat": "其他",
+      "name": "断霜的弦歌",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；永久 StatMod（nilou/cons.go），不是可展示的时长效果"
+    },
+    {
+      "gk": "arlecchino",
+      "raw": "masque-of-the-red-death",
+      "cat": "其他",
+      "name": "厄月将升",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；生命之契条件态（arlecchino/attack.go），不是时间型效果"
+    },
+    {
+      "gk": "yaoyao",
+      "raw": "2",
+      "cat": "其他",
+      "name": "月桂·弹跳型",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；同一数字键混用投掷 600 帧 / 弹跳无限两种 gadget（yaoyao/yuegui.go），时长不可区分"
+    },
+    {
+      "gk": "yaoyao",
+      "raw": "3",
+      "cat": "其他",
+      "name": "月桂·弹跳型",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；同一数字键混用投掷 600 帧 / 弹跳无限两种 gadget（yaoyao/yuegui.go），时长不可区分"
+    },
+    {
+      "gk": "yaoyao",
+      "raw": "4",
+      "cat": "其他",
+      "name": "普通攻击·颠扑连环枪",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；普攻不召唤月桂（yaoyao/attack.go 无 Tasks.Add），探针上下文伪影"
+    },
+    {
+      "gk": "mualani",
+      "raw": "mualani-surfing",
+      "cat": "其他",
+      "name": "踏鲨破浪",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 复核意见3：无法确认可独立展示的时间结束条件 → 一律分类「其他」不显示；与夜魂加持同生共死（≤354 帧），显示会与「夜魂加持·玛拉妮」完全重叠（mualani/skill.go）"
+    },
+    {
+      "gk": "odette",
+      "raw": "odette-snow-swans-dream",
+      "cat": "Q",
+      "name": "雪鹄之梦",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「雪鹄之梦」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "hutao",
+      "raw": "blood-blossom",
+      "cat": "E",
+      "name": "血梅香",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「血梅香」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "mona",
+      "raw": "omen-debuff",
+      "cat": "Q",
+      "name": "星异",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「星异」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "kamisatoayato",
+      "raw": "soukaikanka",
+      "cat": "E",
+      "name": "泷廻鉴花",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「泷廻鉴花」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "nilou",
+      "raw": "lunarprayer",
+      "cat": "E",
+      "name": "祷月",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「祷月」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "alyosha",
+      "raw": "alyosha-hunters-mark",
+      "cat": "E",
+      "name": "弋猎",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「弋猎」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "alyosha",
+      "raw": "alyosha-hunters-precision",
+      "cat": "E",
+      "name": "猎者之准",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「猎者之准」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "emilie",
+      "raw": "lumidouce-case",
+      "cat": "E",
+      "name": "柔灯之匣",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「柔灯之匣」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "lauma",
+      "raw": "lauma-frostgrove-sanctuary",
+      "cat": "E",
+      "name": "霜林圣域",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「霜林圣域」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "lauma",
+      "raw": "lauma-pale-hymn-moonsong",
+      "cat": "E",
+      "name": "月咏",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「月咏」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "lynette",
+      "raw": "3",
+      "cat": "召唤物",
+      "name": "惊奇猫猫盒",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「惊奇猫猫盒」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "lynette",
+      "raw": "lynette-q",
+      "cat": "Q",
+      "name": "惊奇猫猫盒",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「惊奇猫猫盒」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "lynette",
+      "raw": "2",
+      "cat": "召唤物",
+      "name": "惊奇猫猫盒",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「惊奇猫猫盒」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "neuvillette",
+      "raw": "2",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「源水之滴」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "neuvillette",
+      "raw": "3",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「源水之滴」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "neuvillette",
+      "raw": "4",
+      "cat": "召唤物",
+      "name": "源水之滴",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「源水之滴」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "flins",
+      "raw": "manifest-flame",
+      "cat": "E",
+      "name": "幽焰显迹",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「幽焰显迹」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "prune",
+      "raw": "prune-burst",
+      "cat": "Q",
+      "name": "寻猎模式",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「寻猎模式」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "yaoyao",
+      "raw": "yaoyaoburst",
+      "cat": "Q",
+      "name": "桂子仙机",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「桂子仙机」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "yaoyao",
+      "raw": "yuegui",
+      "cat": "E",
+      "name": "月桂·抛掷型",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「月桂·抛掷型」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "zibai",
+      "raw": "zibai-skill",
+      "cat": "E",
+      "name": "月转时隙",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「月转时隙」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "luminecryo",
+      "raw": "travelercryo-e",
+      "cat": "E",
+      "name": "栗烈寒星",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A4：原「栗烈寒星」属英文对照/放宽/弱证据档，用户已确认无误（行为不变），不再计入重点复核"
+    },
+    {
+      "gk": "iansan",
+      "raw": "fast-skill",
+      "cat": "E",
+      "name": "电掣雷驰",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "noelle",
+      "raw": "Noelle Skill",
+      "cat": "E",
+      "name": "护心铠",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "xinyan",
+      "raw": "Xinyan Skill",
+      "cat": "E",
+      "name": "热情拂扫",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "eula",
+      "raw": "eula-q",
+      "cat": "Q",
+      "name": "凝浪之光剑",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "jean",
+      "raw": "jean-q",
+      "cat": "Q",
+      "name": "蒲公英之风",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "diluc",
+      "raw": "diluc-q",
+      "cat": "Q",
+      "name": "黎明",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "diona",
+      "raw": "diona-q",
+      "cat": "Q",
+      "name": "最烈特调",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "klee",
+      "raw": "a1-spark",
+      "cat": "T4",
+      "name": "砰砰礼物",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：回退天赋名采信并重分类（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "diona",
+      "raw": "Icy Paws (Shield)",
+      "cat": "护盾",
+      "name": "猫爪冻冻",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "candace",
+      "raw": "Sacred Rite: Heron's Sanctum (Shield)",
+      "cat": "护盾",
+      "name": "圣仪·苍鹭庇卫",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "beidou",
+      "raw": "Tidecaller (Shield)",
+      "cat": "护盾",
+      "name": "捉浪",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "beidou",
+      "raw": "\"Sea Beast's Scourge (Shield)\"",
+      "cat": "护盾",
+      "name": "斫雷",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "yunjin",
+      "raw": "Opening Flourish (Shield)",
+      "cat": "护盾",
+      "name": "旋云开相",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    },
+    {
+      "gk": "yanfei",
+      "raw": "Supreme Amnesty (Shield)",
+      "cat": "护盾",
+      "name": "丹书金铁券",
+      "status": "confirmed",
+      "evidence": "用户 2026-12-11 最终决定 A1：护盾维持护盾分类，名称取源动作对应天赋（名称取 TL_CHARS[角色].tal / 命座名）"
+    }
+  ],
+  "otherEntries": [
+    {
+      "gk": "diona",
+      "raw": "diona-revelation-skill",
+      "cat": "其他",
+      "name": "猫爪冻冻",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "skirk",
+      "raw": "skirk-burst-extinction",
+      "cat": "其他",
+      "name": "极恶技·灭",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "varesa",
+      "raw": "diligent-refinement",
+      "cat": "其他",
+      "name": "夜虹逐跃",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "wanderer",
+      "raw": "wanderer-plunge-available",
+      "cat": "其他",
+      "name": "普通攻击·行幡鸣弦",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "wanderer",
+      "raw": "windfavored-state",
+      "cat": "其他",
+      "name": "羽画·风姿华歌",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "wanderer",
+      "raw": "wanderer-a1-electro",
+      "cat": "其他",
+      "name": "羽画·风姿华歌",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "faruzan",
+      "raw": "faruzan-q-dmg-bonus",
+      "cat": "其他",
+      "name": "抟风秘道",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "chasca",
+      "raw": "chasca-plunge-available",
+      "cat": "其他",
+      "name": "普通攻击·迷羽流击",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "gorou",
+      "raw": "gorou-e-defbuff",
+      "cat": "其他",
+      "name": "犬坂吠吠方圆阵",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "kinich",
+      "raw": "desolation",
+      "cat": "其他",
+      "name": "普通攻击·夜阳斗技",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "lauma",
+      "raw": "light-for-the-frosty-night",
+      "cat": "其他",
+      "name": "圣言述咏·终宵永眠",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "dehya",
+      "raw": "dehya-a1-reduction",
+      "cat": "其他",
+      "name": "炎啸狮子咬",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "shenhe",
+      "raw": "shenhe-a4-press",
+      "cat": "其他",
+      "name": "仰灵威召将役咒",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    },
+    {
+      "gk": "barbara",
+      "raw": "barb-a1-stam",
+      "cat": "其他",
+      "name": "演唱，开始♪",
+      "evidence": "用户 2026-12-11 最终决定 A2/A3：回退天赋名/键名冲突按「其他」处理、不显示（名称仅保留在复核表便于排查 BUG）"
+    }
+  ]
+}

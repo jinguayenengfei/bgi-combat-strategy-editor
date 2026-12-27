@@ -50,7 +50,6 @@ function renderCharacterColumn() {
       <h3>角色列表 <span class="hint">按「元素号 + 角色编号」排序，与动作检索次序一致</span></h3>
       <div class="row mb">
         <input data-kind="charlist" data-field="search" data-focus="charlist:search" value="${attr(ui.characterSearch)}" placeholder="搜索角色名 / 编号" style="width:130px">
-        <button class="mini" data-act="rarity-edit">星级补录</button>
       </div>
       <div class="row mb">
         <select data-kind="charlist" data-field="filterElement">
@@ -70,7 +69,7 @@ function renderCharacterColumn() {
         </select>
         <label class="f"><input type="checkbox" data-kind="charlist" data-field="onlyTeam" ${ui.onlyTeam ? 'checked' : ''} ${state.ui.team.length === 4 ? '' : 'disabled'}> 只看当前队伍</label>
       </div>
-      <div class="hint">共 ${list.length} 个角色；未标注星级的角色在按星级筛选时会被隐藏。${state.ui.team.length === 4 ? '' : '（在优先级预览页设置 4 人队伍后可用“只看当前队伍”）'}</div>
+    <div class="hint">共 ${list.length} 个角色；星级默认来自 genshin-db（4★/5★）。${state.ui.team.length === 4 ? '' : '（在优先级预览页设置 4 人队伍后可用“只看当前队伍”）'}</div>
     </div>
     <div class="card" style="padding:6px">
       <div class="scroll" data-scroll="charlist" style="max-height:calc(100vh - 380px)">${rows.join('') || '<div class="empty">没有匹配的角色</div>'}</div>
@@ -213,6 +212,7 @@ function renderCardCmdTab(act, pi, typeName, slotCnt) {
         </select>
         <span class="hint">尾数 0 已预留给其他触发条件的优先级数值插入，因此不可选择</span>
       </div>
+      <div class="hint" style="grid-column:2">改动作类型、尾数或交换相邻编号后，条件里 since/count/last-exec 的数字编号引用会自动改写以继续指向原动作；动作名、阈值/区间等非引用数字和原表达式格式保留。</div>
 
       <label class="f"></label>
       <div class="hint" data-refnote="${attr(act.id)}">${actionReferrerNote(act)}</div>
@@ -225,6 +225,7 @@ function renderCardCmdTab(act, pi, typeName, slotCnt) {
     </div>
     <hr>
     ${commandEditorHtml(act.action, 'act', act.id, { rows: 3, label: '动作指令（action）', qid: `act:${act.id}` })}
+    ${renderActionTimingReference(act)}
     <div class="hint" style="margin-top:6px">最终写入的 condition.expression：<span class="pill mono">${esc(exprs || '（空 = 恒真）')}</span></div>`;
 }
 
@@ -1799,7 +1800,20 @@ function openAddAction(character) {
 
 const actionsHandlers = {
   'pick-char': (t) => { state.ui.editingCharacter = t.getAttribute('data-char') || ''; saveUi(); rerenderCurrent(); },
-  'rarity-edit': () => openRarityEditor(),
+  'timing-ref-cat': (t) => {
+    const id = t.getAttribute('data-id');
+    const category = t.getAttribute('data-category');
+    if (!id || !ACTION_TIMING_CATEGORIES.some((c) => c.key === category)) return;
+    if (!state.ui.timingRefCats || typeof state.ui.timingRefCats !== 'object') state.ui.timingRefCats = {};
+    state.ui.timingRefCats[id] = category;
+    saveUi();
+    // 纯展示切换：只重建动作面板，不写回动作模型、不触发校验/标脏。
+    syncDetailsState();
+    const scroll = captureScroll();
+    renderActionsPanel();
+    stampRenderedPanels();
+    restoreScroll(scroll);
+  },
   'card-toggle': (t) => {
     const id = t.getAttribute('data-id');
     state.ui.collapsed[id] = !state.ui.collapsed[id];
@@ -1864,7 +1878,7 @@ const actionsHandlers = {
     if (plan.error) { alert(plan.error); return; }
     openModal({
       title: '按规则重排编号',
-      body: `<div class="hint mb">会按「角色 + 动作类型」重新分配尾数（1~9，按当前 index 顺序），并同步改写条件里 next 数字引用。</div>
+      body: `<div class="hint mb">会按「角色 + 动作类型」重新分配尾数（1~9，按当前 index 顺序），并同步改写主条件与其他触发条件里的数字编号引用（保留原表达式格式）。</div>
         <div class="scroll" style="max-height:280px">
         ${plan.changes.slice(0, 60).map(c => `<div class="mono" style="font-size:12px">${esc(c.character || '当前角色')} · ${esc(c.name || '(未命名)')}：${c.from} → <b>${c.to}</b></div>`).join('') || '<div class="hint">编号已经符合规则，无需变化。</div>'}
         </div>`,
@@ -2112,9 +2126,20 @@ function duplicateActionTo(act, character) {
   return true;
 }
 
+/** 只在条件里确有无法自动改写的动态/歧义/非法引用时提示；正常同步不打扰，也不弹大片说明。 */
+function alertActionRemapWarnings(r) {
+  const ws = (r && Array.isArray(r.warnings)) ? r.warnings.filter(Boolean) : [];
+  if (!ws.length) return;
+  const max = 3;
+  alert('编号已更新，请检查以下引用提示：\n'
+    + ws.slice(0, max).join('\n')
+    + (ws.length > max ? `\n…另有 ${ws.length - max} 条提示` : ''));
+}
+
 function doSwap(id, dir) {
   const r = swapActionOrder(id, dir);
   if (!r.ok) { alert(r.error); return; }
+  alertActionRemapWarnings(r);
   refresh(['actions', 'preview']);
 }
 
@@ -2248,6 +2273,7 @@ const actionsFieldHandlers = {
           alert(r.error);
           return true;
         }
+        alertActionRemapWarnings(r);
         return 'refresh';
       }
       case 'slot': {
@@ -2258,6 +2284,7 @@ const actionsFieldHandlers = {
           alert(r.error);
           return true;
         }
+        alertActionRemapWarnings(r);
         return 'refresh';
       }
       case 'action': {

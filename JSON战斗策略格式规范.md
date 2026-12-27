@@ -1,6 +1,6 @@
 # BetterGI JSON 战斗策略 — 格式与条件函数规范
 
-> **文档依据**：BetterGI `0.65.2` 版本源码通读整理，非官方文档，内容可能存在过时的情况。
+> **文档依据**：BetterGI 0.66.0 及更早期版本的源码通读整理，非官方文档。文档内容可能存在过时的部分，请谨慎甄别。
 > 关键实现位置：
 > - 数据模型：`BetterGenshinImpact/GameTask/AutoFight/Script/JsonCombatStrategy.cs`
 > - 解析与校验：`BetterGenshinImpact/GameTask/AutoFight/Script/JsonCombatStrategyParser.cs`
@@ -232,7 +232,7 @@ Start(ct)
 | **每轮一次截图** | `q-ready` / `low-hp` 等视觉条件在本轮内共享同一截图并缓存结果（含 `onfield()` 的出战角色刷新） |
 | **无命中则空转 200ms** | 所有条件都不满足时等待 200ms 再循环 |
 | **超时** | `AutoFightParam.Timeout`（默认 120 秒）后强制结束并标记超时 |
-| **执行历史** | 每次动作执行成功记录 `(Index, Name, 距开战秒数)`，供 `since` / `count` / `last-exec` 查询 |
+| **执行历史** | 每次动作**完成后**记录 `(Index, Name, 距开战秒数)`，供 `since` / `count` / `last-exec` 查询（见 6.8.1） |
 | **条件求值异常** | 任何异常（语法错误、未知函数、未声明的动作名）都被 `Evaluate` 捕获 → **返回 false**，只记一条 Warning，不会中断战斗 |
 | **结束时的按键释放** | 动作执行 `finally` 中 `Simulation.ReleaseAllKey()` |
 
@@ -308,10 +308,281 @@ Start(ct)
 
 指令串以 `character` 字段的角色名解析（为空则用当前角色名）。执行时：
 
-- 若该角色已在场上 → 直接执行；
-- 否则 → `avatar.Switch()` 切人后执行；但 `wait`/`mousedown`/`mouseup`/`click`/`moveby`/`keydown`/`keyup`/`keypress`/`scroll`/`ready` 这些宏/等待类指令**不触发切人**。
+- 指令级：若该角色已在场上 → 直接执行；
+- 指令级：否则 → `avatar.Switch()` 切人后执行；但 `wait`/`mousedown`/`mouseup`/`click`/`moveby`/`keydown`/`keyup`/`keypress`/`scroll`/`ready` 这些宏/等待类指令**不触发切人**。
 
 一次动作内的多条指令是**同步顺序执行**的，中间不会被打断（除取消令牌）。
+
+切人分两层：JSON 主循环在动作开始前，只要 `action.character` 非空就会调用 `avatar.Switch()`（即使已在场上）；指令级切人则由 `CombatCommand.Execute` 按上表处理。`avatar.Switch()` 在按下切人键后会 `Sleep(250, Ct)`，再重新截图识别出战角色，具体见 6.8.2。
+
+---
+
+### 6.4 指令默认时长（省略时间参数时）
+
+> **计时口径**：本节只统计 `CombatCommand.Execute` → `Avatar.*` 内部的 `Sleep` / `Thread.Sleep`，即“该指令从开始执行到返回”的**代码级阻塞时长**。不包含：截图、OCR/ONNX 识别、输入注入、窗口检查、角色切换、`ReleaseAllKey`、主循环下一轮截图，以及游戏内动画/后摇。实际耗时通常略大于标称值。
+>
+> 时间参数统一按 `(int)TimeSpan.FromSeconds(s).TotalMilliseconds` 截断为整数毫秒。
+>
+> 代码依据：`CombatCommand.cs`、`Avatar.cs`、`InputSimulatorExtension.cs`、`InputBuilder.cs`、`ESkillCdTracker.cs`、`AvatarSpecialActions.cs`。
+
+#### 6.4.1 固定或近似固定的默认时长
+
+| 指令 | 省略时间参数时 | 代码阻塞时长（标称） | 说明 |
+|---|---|---|---|
+| `attack` / `普攻` / `普通攻击` | 攻击 1 次 | **≈200ms** | `Attack()` 的 `ms=0` 仍会进入一次循环：攻击 → `ms-=200` → `Sleep(200)`，所以不是 0ms |
+| `charge` / `重击` | 按住左键 1000ms | **1000ms** | 通用实现；那维莱特/恰斯卡/桑多涅走特化，见 6.7 |
+| `dash` / `冲刺` | 冲刺 200ms | **200ms** | `Dash(0)` 也会被归一化为 200ms |
+| `jump` / `j` / `跳跃` | 跳跃 1 次 | **≈0ms** | 只发按键，无等待 |
+| `mousedown` / `mouseup` / `click` / `moveby` / `keydown` / `keyup` / `keypress` / `scroll` / `verticalscroll` | 单次输入 | **≈0ms** | 输入注入后立即返回；按住时长见 6.5 |
+| `round` | — | **0ms** | JSON 动作串中为空操作（见 6.1） |
+| `aim` / `r` / `瞄准` | — | 抛异常 | `Method.Values` 中已注释，实际不可用 |
+
+#### 6.4.2 非固定/动态时长
+
+| 指令 | 省略时间参数时 | 代码阻塞时长（标称） | 说明 |
+|---|---|---|---|
+| `skill` / `e` | 点按 E + 轮询 OCR | **≈0.035s 起，通常 0.2s 左右，最多 0.2s+补检** | 见 6.6；首次检测在 35ms 后启动，读到 CD 即返回 |
+| `skill(hold)` / `e(hold)` | 按住 E + 轮询 OCR | 通用 **≈1.0s + 0.2s**；纳西妲≈1.1s；坎蒂丝≈3.0s | 纳西妲/坎蒂丝特化不做 OCR，见 6.7 |
+| `burst` / `q` | 释放 Q | 未就绪：≈一次截图+分类；成功释放：**≈1.7s+**；最多 10 轮 | `UseBurst` 先用 ONNX 分类判断；成功路径为 200ms 确认 + 1500ms 后摇等待 |
+| `ready` / `完成` | 等待可操作 | **≥10ms，最多约 3.01s+截图耗时** | 10ms 后开始轮询，最多 20 次 × 150ms |
+| `check` / `检测` | 触发战斗结束检测 | 指令本身 **0ms**；检测默认 **1.5s+0.45s+识别耗时** | 仅在 JSON 主循环、且开启战斗结束检测时执行；受配置影响，可能提前返回 |
+
+#### 6.4.3 带时间参数的换算
+
+- `attack(s)`：`ms=(int)(s*1000)`；循环 `while(ms>=0){ 攻击; ms-=200; Sleep(200); }`，次数 = `floor(ms/200)+1`，阻塞 = 次数×200ms。例：`attack(0.1)` 仍是 1 次/200ms；`attack(1.2)` 为 7 次/1400ms。
+- `charge(s)`：`ms=(int)(s*1000)`；通用实现为 `Sleep(ms)`。**`charge(0)` 会被归一化为 1000ms**，不是 0ms。
+- `dash(s)`：`ms=(int)(s*1000)`；`dash(0)` 归一化为 200ms。
+- `wait(s)` / `after(s)` / `walk(方向,s)` / `w(s)` / `a(s)` / `s(s)` / `d(s)`：`ms=(int)(s*1000)`，按该毫秒数 `Sleep`。
+- `wait` / `walk` / `w` / `a` / `s` / `d` **没有默认值**：`wait` 缺参会在执行时抛异常；`walk`/`w`/`a`/`s`/`d` 缺参会在构造 `CombatCommand` 时校验失败。这些异常会被 JSON 的 `ExecuteAction` 捕获并记录为动作执行失败，不会中断战斗。
+
+> ⚠️ `wait`、`walk`、`dash`、通用 `charge` 使用的是**不带取消令牌**的 `Sleep`，长时间等待/蓄力期间不会被战斗取消令牌打断（这与第 5 章“等待设计上不被取消”一致）。`attack`、`ready`、`e` 的 OCR 轮询使用带 `Ct` 的 `Sleep`，可被取消。
+>
+> 另外，动作执行前若需要切人，`avatar.Switch()` 会以 250ms 为间隔截图轮询（最多 30 次），切人耗时不计入上表。
+
+---
+
+### 6.5 按键类指令的按下时长
+
+`keypress`、`e` 的点按、`q` 的点按、`click` 都走同一条输入链路：`InputBuilder.AddKeyPress` / `AddMouseButtonClick` 把 **KeyDown + KeyUp 放进同一个 `INPUT[]`**，由一次 `SendInput` 提交，中间**没有 `Sleep`**。因此：
+
+| 指令 | 按下对象 | 代码级按住时长 | 说明 |
+|---|---|---|---|
+| `keypress(键)` | 键盘键或鼠标键 | **≈0ms** | 按下与抬起在同一批输入中提交；不是 1000ms 长按 |
+| `e` / `skill`（无 `hold`） | E 技能键 | **≈0ms** | 与 `keypress(e)` 的按键层相同；随后进入 OCR 轮询 |
+| `q` / `burst` | Q 技能键 | **≈0ms** | 按键后进入 `UseBurst` 的确认/等待流程 |
+| `click(键)` | 鼠标键 | **≈0ms** | Down+Up 同一批输入 |
+| `mousedown(键)` → `mouseup(键)` | 鼠标键 | 两条指令之间的全部时间 | 由脚本显式控制按住多久 |
+| `keydown(键)` → `keyup(键)` | 键盘键 | 两条指令之间的全部时间 | 例：`keydown(E),wait(0.48),keyup(E)` 按住约 0.48s |
+| `e(hold)` / `skill(hold)` | E 技能键 | 通用 **1000ms**；纳西妲≈1100ms；坎蒂丝≈3000ms | 见 6.7 |
+| `charge` / `重击` | 普攻键（默认鼠标左键） | 通用 **ms（默认 1000ms）**；特化角色见 6.7 | 按住普攻键蓄力 |
+| `dash` / `冲刺` | 冲刺键 | 默认 **200ms** | `Dash(ms)` 用 `Sleep(ms)` 保持按住 |
+| `attack` | 普攻键（默认鼠标左键） | 每次点击 ≈0ms | 指令时长来自循环里的 `Sleep(200)`，不是按住时长 |
+
+> 结论：如果你需要“按住 E 一段时间”，不能靠 `keypress(e)`，必须写 `keydown(E),wait(秒),keyup(E)` 或 `e(hold)`。`keypress(e)` 的按住时长在代码层是 0ms。
+
+---
+
+### 6.6 E 技能 CD 的 OCR 检测时序（仅 JSON 路径）
+
+JSON 动作串里有两条完全不同的 E-CD 记录路径：
+
+| 触发指令 | 记录路径 | 是否阻塞动作 |
+|---|---|---|
+| `e` / `skill` | `Avatar.UseSkill` 内联轮询 | 是 |
+| `keyup(e)` / `keypress(e)` | `CombatCommand.TryTriggerESkillCdCheck` → `ESkillCdTracker.TriggerECheck` 后台任务 | 否 |
+
+#### 6.6.1 `e` / `skill`：按键后约 35ms 开始 OCR
+
+`Avatar.UseSkill` 的关键代码顺序（省略特化分支）：
+
+1. 发送 E：`SimulateAction(ElementalSkill)`（点按，约 0ms；`hold` 时 `HoldKeyPress` 先按住 1000ms）；
+2. `deadline = DateTime.UtcNow.AddMilliseconds(200)`；
+3. `while (recordedCd <= 0 && DateTime.UtcNow < deadline)`：
+   - `Sleep(35, Ct)`；
+   - `CaptureToRectArea()` 截图；
+   - `AfterUseSkill(region)` → `ReadSkillCdFromScreenshot` → `ReadSkillCdByOcr`：裁剪 `ECooldownRect`（E 图标冷却数字区域），HSV 提白，Paddle OCR，`StringUtils.TryParseDouble`；
+   - `ESkillCdTracker.Record(Name, cd)`；
+4. 若循环结束仍未读到：**再补一次**截图 + OCR；
+5. 仍未读到：对 `莉奈娅` / `玛薇卡` / `法尔伽` 应用兜底 CD，否则记 `战技cd未更新`。
+
+因此：
+
+- **按键后约 0.035 秒进入第一次截图+OCR 流程**（`Sleep(35)` 之后；OCR 调用本身在截图之后，故实际会再晚一次截图的时间）；
+- 之后约每 35ms 一次，直到读到 CD 或名义 200ms 窗口结束；
+- 循环结束后还有一次补检，所以 `e` 的阻塞时间通常是 **0.2s 左右**，慢设备可能到 0.3~0.4s；
+- `e(hold)` 的首次 OCR 在**松开 E 之后约 0.035 秒**；通用按住 1000ms，所以从指令开始算约 1.035s；纳西妲/坎蒂丝特化不进入该轮询，**完全没有 OCR**（见 6.7）；
+- `e(wait)` 会先同步等待 E 冷却结束（`WaitSkillCd`），再按键并进入上述轮询；
+- `e(fast)` 若 E 未就绪会直接返回，**不按键、不 OCR**。
+
+> 若该角色配置了手动 CD（`AutoFightConfig.ActionSchedulerByCd` 命中），`AfterUseSkill` 会直接按 `ManualSkillCd` 计算并返回，**不会做图标 OCR**。JSON 路径默认 `EnableESkillClassify=false`，也不会走 ONNX 分类。
+
+#### 6.6.2 `keypress(e)` / `keyup(e)`：约 200ms 后开始 OCR
+
+`CombatCommand` 在 `KeyUp` / `KeyPress` 之后立即调用 `TryTriggerESkillCdCheck`。只有参数解析为 `VK_E` 时才触发（`e`/`E`/`VK_E` 均可），然后：
+
+1. `ESkillCdTracker.TriggerECheck` 创建一个新的防抖 `CancellationTokenSource`，取消上一个未执行的检测；
+2. 后台 `Task.Run` 中等待 **200ms** 防抖窗口；
+3. 调用 `ocrFunc`：
+   - 截图，`avatar.AfterUseSkill(region)`（同样是 E 图标 `ECooldownRect` 的 OCR）；
+   - 若 `cd > 0` 立即返回；否则 `Sleep(100)` 后重试；
+   - 最多 **4 次**（第 4 次失败后不再等待）；
+4. `Record`；若仍为 0，应用兜底；最后记日志。
+
+因此：
+
+- **`keyup(e)` / `keypress(e)` 之后约 0.200 秒启动第一次截图+OCR**（OCR 调用在截图之后）；
+- 读不到时约在 0.3s、0.4s、0.5s 再试（每次间隔 100ms，外加截图/OCR 耗时）；
+- 这条路径是**后台异步**的，JSON 动作串不会等待它，后续指令会立刻继续执行；
+- 防抖是**全局静态**的：200ms 内连续多次 E 键事件，只有**最后一次**会真正 OCR；更早的触发被取消。例如 `keyup(e),wait(0.1),keypress(e)`，第一次触发会被第二次取消，最终在第二次之后约 0.2s 才 OCR；
+- 记录时使用的是触发时传入的 `Avatar`（`avatar.Name`），即使 200ms 内切换了角色，CD 仍记在原触发角色名下；
+- 该路径同样受手动 CD 配置影响；有手动 CD 时不做图标 OCR。
+
+#### 6.6.3 对照表
+
+| 指令 | 首次检测启动（相对指令开始） | 重试节奏 | 是否阻塞动作 | 备注 |
+|---|---|---|---|---|
+| `e` / `skill`（点按） | **≈0.035s** | 约 35ms 一次，200ms 窗口 + 1 次补检 | 是 | 首次检测即读到 CD 时立即返回 |
+| `e(hold)`（通用角色） | **≈1.035s** | 同上 | 是 | 先按住 1000ms |
+| `e(hold)` 纳西妲 | **无 OCR** | — | 是（≈1.1s） | 特化直接返回，不记录 CD |
+| `e(hold)` 坎蒂丝 | **无 OCR** | — | 是（≈3.0s） | 特化直接返回，不记录 CD |
+| `keypress(e)` | **≈0.200s** | 100ms × 4 次 | 否 | 后台任务 |
+| `keyup(e)` | **≈0.200s** | 100ms × 4 次 | 否 | 从 keyup 时刻算起 |
+
+#### 6.6.4 记录时刻与误差
+
+`ESkillCdTracker.Record` 用的是**OCR 成功那一刻**的 `DateTime.UtcNow.AddSeconds(cd)`，不是按键时刻。因此：
+
+- `e` 的 CD 记录会比按键时刻晚约 0.035s~0.2s；
+- `keypress(e)` / `keyup(e)` 的 CD 记录会比按键时刻晚约 0.2s~0.5s（取决于第几次 OCR 才读到）；
+- `e-ready` / `e-cd` 的边界会相应后移；需要精确卡 CD 时不要把 OCR 延迟当成 0；
+- OCR 结果必须满足 `cd > 0 && cd <= CombatAvatar.SkillCd` 才会被接受，否则视为“未读到”；
+- 读不到且不在兜底名单（莉奈娅/玛薇卡/法尔伽）时，`ESkillCdTracker` 不写入，`e-ready` 可能继续为 true（记录制特性）。
+
+---
+
+### 6.7 角色特化实现（`e(hold)` / `charge`）
+
+特化分派在 `AvatarSpecialActions.SpecializedRules` 中按 **(动作, 角色标准中文名)** 精确匹配：
+
+- `UseSkill`：仅当参数包含 `hold`（即 `e(hold)` / `skill(hold)`）时命中；
+- `Charge`：只要角色匹配即命中，**与是否写时间参数无关**；
+- 其他角色/其他参数组合走通用实现；
+- 匹配的是实际执行角色（`character` 为空时用当前角色），不是动作字符串里的别名。
+
+#### 6.7.1 `e(hold)` 特化
+
+| 角色 | 触发 | 实现步骤 | 标称时长 | E CD 记录 |
+|---|---|---|---|---|
+| **纳西妲** | `e(hold)` / `skill(hold)` | `KeyDown(E)` → `Sleep(300, Ct)` → 10 次 `[Mouse.MoveMouseBy(1000,0); Sleep(50)]` → `Sleep(300)` → `KeyUp(E)` | **≈1100ms** | **不记录**（特化直接 `return true`，跳过 `UseSkill` 的 OCR/兜底） |
+| **坎蒂丝** | 同上 | `KeyDown(E)` → `Thread.Sleep(3000)` → `KeyUp(E)` | **≈3000ms** | **不记录**（同上） |
+| 其他角色 | 同上 | 通用 `HoldKeyPress`：`KeyDown(E)` → `Thread.Sleep(1000)` → `KeyUp(E)` → 进入 6.6.1 的 OCR 轮询 | **≈1000ms + 0.2s** | 记录（OCR/兜底） |
+
+要点：
+
+- 纳西妲的 10×`MoveMouseBy(1000,0)` 是在按住 E 期间向右转视角，不是 `moveby` 指令；总位移约 10000px。
+- 纳西妲/坎蒂丝的特化路径**不会调用 `AfterUseSkill`**，所以 `ESkillCdTracker`、`Avatar.OcrSkillCd`、`Avatar.LastSkillTime` 都不会更新。后续 `e-ready` 可能仍为 true；需要自己用 `since` 或 `wait` 控制节奏。
+- 坎蒂丝的 `Thread.Sleep(3000)` 不响应取消令牌；纳西妲的 `Sleep(300, Ct)` 响应取消，但 10 次 `Sleep(50)` 不响应。
+- 这两个特化只在 `hold` 为小写、作为参数出现时触发（`Args.Contains("hold")`，大小写敏感）。
+
+#### 6.7.2 `charge` 特化
+
+| 角色 | 触发 | 实现步骤 | 标称时长/退出条件 |
+|---|---|---|---|
+| **那维莱特** | 任意 `charge` / `重击`（含无参、`charge(0)`） | `KeyDown(左键)` → `while(ms>=0){ Mouse.MoveMouseBy(1000*dpi,0); ms-=50; Sleep(50); }` → `KeyUp(左键)` | `(floor(ms/50)+1)*50ms`；默认 1000ms → **1050ms**；`charge(4.15)` → 4200ms |
+| **恰斯卡** | 任意 | `KeyDown(左键)` → `while(ms>=0){ 按 tick 分段选择速度; Mouse.MoveMouseBy(rateX*50*dpi, rateY*50*dpi); tick=(tick+1)%100; Sleep(25); ms-=25; }` → `KeyUp(左键)` | `(floor(ms/25)+1)*25ms`；默认 1000ms → **1025ms**；`charge(4.15)` → 4175ms |
+| **桑多涅** | 任意 | `KeyDown(左键)` → 截图循环（每轮默认 50ms，`TargetingDetectionInterval`）：识别血条/伤害数字并移动镜头追踪；未检测到传奇血条且超过 1.5s 没目标则退出；距开始 ≥3s 后检测“红温”，连续 3 次命中则提前退出；循环上限 `ms` → `KeyUp(左键)` | 名义上限 `ms`（每轮截图/识别后检查，可能略超）；默认 1000ms；**可能提前退出**（无目标约 1.5s；红温约 3s+） |
+| 其他角色 | 任意 | `KeyDown(左键)` → `Sleep(ms)` → `KeyUp(左键)` | `ms`；默认 1000ms |
+
+要点：
+
+- `Avatar.Charge(int ms = 0)` 在分派特化**之前**把 `ms == 0` 归一化为 `1000`；所以 `charge` 无参和 `charge(0)` 都是 1000ms，不是 0ms。`charge(s)` 的 `ms` 由 `(int)TimeSpan.FromSeconds(s).TotalMilliseconds` 得到。
+- 那维莱特/恰斯卡的 `charge` 不是“原地蓄力”，而是**按住左键 + 持续旋转镜头**；策略里通常不需要再补 `moveby`，否则会叠加转角。
+- 桑多涅的 `charge` 是“追踪式持续攻击”，不是严格定时。`charge(4.15)` 并不保证 4.15 秒：未检测到传奇血条且没有目标时约 1.5s 就会退出；红温连续 3 次命中时约 3s 后退出。第 12.7 节示例“木偶喷冰4秒”应按这个特化行为理解。
+- 桑多涅的“红温”判定使用 `ImageFeatureScorer` 的硬编码特征模型（9 个固定采样点，阈值 0.5），不是 OCR；连续 3 次命中才提前退出。
+- 这三个 `charge` 特化都使用 `AvatarRecognition.BeginExclusiveOperation()`，会与同时进行的识别/截图互斥；实际开始时间可能被其他识别操作推迟。
+- 特化 `charge` 的循环里 `Sleep` 不直接接收取消令牌，但每轮会检查 `avatar.Ct`；取消后走 `finally` 释放左键。
+
+---
+
+### 6.8 执行历史、切人等待与动作间开销
+
+#### 6.8.1 执行历史记录的是动作结束时间
+
+`AutoFightJsonTask` 中，动作的执行与记录顺序是：
+
+```csharp
+await ExecuteAction(combatScenes, action);
+
+if (action.EnsureCast)
+{
+    // ……最多 5 次补放/重试……
+}
+
+evaluator.UpdateLastExecTime(action.Index, action.Name);
+```
+
+`ConditionEvaluator.UpdateLastExecTime` 在调用时用 `DateTime.Now` 计算 `(now - _battleStartTime).TotalSeconds`，追加到 `_execHistory`。
+
+因此：
+
+- `since` 是“距上次**执行完成**的时间”，不是距开始执行的时间；
+- `count` 统计的是落在 `[start, end]` 区间内的**完成时间戳**；
+- 正在执行的动作尚未写入历史，`count` 不会把它算进去；
+- `ensureCast=true` 时，补放/重试也发生在时间戳写入之前，动作耗时会整体计入；
+- 同一动作连续执行时，“开始到开始”和“结束到结束”的间隔相同，所以**仅凭间隔无法判断记录的是开始还是结束**；本结论依据源码，不是从时序数据推断的。
+
+#### 6.8.2 动作前切人：按下切人键后固定等待 250ms
+
+JSON 主循环在 `ExecuteAction` 之前，只要 `action.character` 非空，就会调用 `avatar.Switch()`；即使当前已经在该角色上，也会调用。
+
+`Avatar.Switch()` 的每一轮循环：
+
+1. 截图；
+2. `ThrowWhenDefeated`（复活/游泳等检测）；
+3. 识别当前出战角色编号；
+4. 若已经是目标角色 → 直接返回；
+5. 否则调用 `SimulateSwitchAction(Index)`：先按 `Drop`（默认 X），再按对应的 `SwitchMemberN`；
+6. 若这是第 11 轮（`i == 10`）且处于战斗状态，执行脱困动作；
+7. `Sleep(250, Ct)`；
+8. 回到第 1 步。
+
+所以：
+
+| 情况 | 按下切人键后的等待 |
+|---|---|
+| 第一次检测就在目标角色上 | 不按切人键，**没有 250ms 等待**；只花一次截图 + 出战识别 |
+| 正常切人成功 | 按键后 **250ms**，再加下一次截图 + 出战识别，然后 `Switch()` 返回并执行动作 |
+| 识别失败、需要重按 | 每次重按后再等 **250ms**；最多 30 轮 |
+| 第 11 轮触发脱困 | 额外插入约 **1.2s** 的脱困动作（跳跃 → 200ms → 方向键 → 切人 → 1000ms → 普攻），外层还会再等 250ms |
+
+补充：
+
+- `Sleep(250, Ct)` 带取消令牌，实际等待会略大于 250ms；
+- 30 轮都未识别成功时，`Switch()` 会直接返回，动作仍会继续执行；按每轮 250ms 计，最坏等待约 7.5s+（不含脱困动作）；
+- `TrySwitch()` 也使用 250ms 的轮询间隔，但 JSON 动作执行前的切人走的是 `Switch()`，不是 `TrySwitch()`；
+- 指令级切人（`CombatCommand.Execute` 因角色不同而调用 `avatar.Switch()`）也走同一个 `Switch()`，等待规则相同；
+- 这段 250ms 等待只发生在**动作开始前**的动作级切人；动作内部的 `keydown` / `keyup` 等宏指令本身不会触发切人（切人已由动作级 `character` 处理）；
+- 若开启“切人后再执行战斗结束检查”（`CheckAfterSwitchAvatar=true`）且本次满足快速检查条件，`Switch()` 返回后还会先做一次 `FastCheckFightFinishAsync`：切人后前置延时缩短为 50ms，再加 `DetectDelayTime`（默认 450ms）与检测耗时；若检测到战斗结束则跳过该动作。默认关闭。
+
+#### 6.8.3 动作之间的额外开销（实测推断）
+
+> 这一段是根据实测数据反推的经验值，不是源码常量。
+
+在只反复执行同一个 `attack` 动作、并由一个空动作做 `count` 检查时：
+
+- `count(t-W,t)>1` 在 `W=0.32s` 可触发、`W=0.28s` 不触发；
+- `count(t-1,t)>4` 不触发、`count(t-1,t)>3` 触发。
+
+`attack` 无参本身约 200ms；结合上述窗口，可推断两次普攻完成记录的间隔约 **0.28～0.32s**，扣除普攻自身约 200ms，剩余 **约 0.08～0.12s/轮**（最可能约 0.09～0.10s）。严格地说，检查动作求值时刻比最后一次普攻完成记录晚一个截图周期 δ，因此窗口阈值对应的是 `P+δ`，不是 `P` 本身；这里按 δ 为几十毫秒处理，所以上述数值是量级估计。
+
+这段开销主要不是条件表达式求值，而是：
+
+- 每轮主循环开头的截图；
+- `character` 非空时 `Switch()` 的截图与出战识别；
+- 动作结束时的 `ReleaseAllKey()`；
+- 指令串解析、日志和循环调度等。
+
+因此排轴时可以按“**指令自身耗时 + 约 0.1s/动作**”估算；如果动作 `character` 为空，可少一次 `Switch()` 截图；如果切人识别失败或触发脱困，间隔会明显变大。另外，`count` 数的是**动作节点完成次数**，不等于游戏内实际普攻命中次数。
 
 ---
 
@@ -486,7 +757,7 @@ Start(ct)
 - **数据来源**：`AutoFightTask.LastFightFinishCheckTime`，由**战斗结束检测**（`CheckFightFinish`）以及策略中的 `check` 指令更新；战斗开始时在 `AutoFightJsonTask` 中被重置为当前时间。
 - **用途**：编排"战斗结束检查"的节奏。例如让检查动作与 `check` 指令解耦，用条件控制检查间隔。
 - **典型写法**：`last-check() > 3` —— 距上次检查超过 3 秒。
-- **注意**：未开启战斗结束检测时该时间戳基本不更新，可用 `last-check > t - [时间]` 来检查这种不更新的情况。但由于时间戳初始化的时间与自动战斗任务开始的时间不一定一致，`last-check = t` 在这种情况下不一定成立。
+- **注意**：未开启战斗结束检测时该时间戳基本不更新，此函数意义有限。
 
 ### 8.7 `q-ready([角色名])` — 元素爆发是否就绪（OCR）
 
@@ -720,7 +991,7 @@ evaluator.Evaluate(prioritizedAction.Expression, action.Index, action.Character,
 
 ### 9.6 编号约定建议（经验）
 
-这里提到的编号分配经验，**仅适合包含角色数量在个位数的小型战斗策略**。一旦**动作数量超过30+**，使用该编号方式会导致**整个战斗策略不可避免的陷入复杂性爆炸的问题！**
+注意，以下编号方式**只适用于策略中包含的角色数量在个位数**的情况。若需要编写更大规模的战斗策略，编号区间应当相应扩大，编号方式也需要更加细化。
 
 | 区间 | 建议用途 |
 |---|---|
@@ -795,7 +1066,7 @@ evaluator.Evaluate(prioritizedAction.Expression, action.Index, action.Character,
 
 ## 12. 附录：完整示例逐行解读
 
-以下逐行解读一份可用的老版本的锄地策略（惨遭过度修复的）。为便于对照，各小节按需截取该策略的片段。
+以下逐行解读一份实际使用的锄地策略（经过后期修复，原始版本现已无法正常运行）。为便于对照，各小节按需截取该策略的片段。
 
 ### 12.1 元信息
 
@@ -912,7 +1183,7 @@ evaluator.Evaluate(prioritizedAction.Expression, action.Index, action.Character,
 
 - `count=0`：本动作（38 号）从未执行过 → 开场立即执行一次；
 - `since(38)>since(44)`：38 号距上次执行的时间 **大于** 44 号（木偶e）的距离 → 即"木偶e 更新鲜"时，允许喷冰。两者配合实现"先 E 后蓄力喷冰"的循环；
-- `charge(4.15)`：按住左键 4.15 秒的重击。
+- `charge(4.15)`：按住左键最多 4.15 秒；**桑多涅会走 6.7.2 的特化**（截图追踪血条/伤害数字，未找到目标约 1.5 秒、约 3 秒后红温连续 3 次可能提前退出），所以实际持续时间不一定是 4.15 秒。
 
 ```json
 {
@@ -926,7 +1197,7 @@ evaluator.Evaluate(prioritizedAction.Expression, action.Index, action.Character,
 
 - `since>8`：自引用 8 秒节奏；
 - `since>since(45)`：**本动作**距上次执行的时间 > **45 号动作（万叶q）**距上次执行的时间 → "万叶q 比万叶中e 更新鲜"时补一个中 E；
-- `action` 展示了长按技巧：`keydown(E)` → 等 0.48 秒 → `keyup(E)`。注意 `keyup(E)` 会**额外触发一次 E 技能 CD 的 OCR 检测**，从而让后续 `e-ready` 判定准确。
+- `action` 展示了长按技巧：`keydown(E)` → 等 0.48 秒 → `keyup(E)`。注意 `keyup(E)` 会**额外触发一次 E 技能 CD 的 OCR 检测**（约 0.2s 后启动，见 6.6.2），从而让后续 `e-ready` 判定准确。
 
 ### 12.8 禁用动作与兜底动作
 

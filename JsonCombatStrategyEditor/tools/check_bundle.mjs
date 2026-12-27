@@ -25,7 +25,7 @@ ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(m[1], ctx);
 const g = (c) => vm.runInContext(c, ctx);
-const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
+const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'paneTimeline', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
 for (const id of STATIC_IDS) dom.document.mount(dom.document.getElementById(id));
 dom.window.dispatch('DOMContentLoaded');
 
@@ -191,6 +191,18 @@ if (g('buildExpression')(g('state').strategy.actions[0], g('state').strategy.act
     throw new Error('单文件 HTML：搜索用的写法出现在了搜索结果里（只允许作为搜索框里用户输入的内容）');
   }
   g('state').ui.characterSearch = '';
+}
+
+/* ---- 动作轴预览页：页签存在、切页渲染不抛异常（引擎 / 数据还没生成时也要能打开并显示空状态） ---- */
+{
+  g('state').ui.team = [];
+  g('setTab')('timeline');
+  const pane = g('$')('paneTimeline');
+  if (!pane) throw new Error('单文件 HTML 缺少 #paneTimeline 面板');
+  const paneHtml = pane.innerHTML;
+  if (!paneHtml.includes('战斗时间轴预览')) throw new Error('单文件 HTML 的动作轴预览页没有渲染出时间轴区域');
+  if (!paneHtml.includes('时间轴模拟设置')) throw new Error('单文件 HTML 的动作轴预览页缺少模拟设置表单');
+  if (!paneHtml.includes('请先选择 4 人队伍')) throw new Error('单文件 HTML 的动作轴预览页缺少「未选满队伍」空状态');
 }
 
 console.log(`✔ 单文件 HTML 可用（${(html.length / 1024).toFixed(1)} KB）：${expr}`);

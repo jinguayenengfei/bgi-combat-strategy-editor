@@ -415,6 +415,244 @@ function findActionReferrers(actions, target) {
   return out;
 }
 
+/**
+ * 编辑提交前按 id 记录 index。改型 / 改尾号 / 交换 / 重排之后，用这份快照算一次性 old→new 映射，
+ * 再同步条件里的数字动作引用；不能按动作逐个“先改A再改B”，否则交换会链式改错。
+ */
+function snapshotActionIndexes(actions) {
+  const before = new Map();
+  for (const a of (actions || [])) before.set(a.id, a.index);
+  return before;
+}
+
+/**
+ * 把改号前后的 id 快照折算成 oldIndex→newIndex。
+ * 同一旧 index 若仍对应多条改后 index（源文件本来就有重复编号，校验应已报错），该旧号有歧义：
+ * 不放入 map，由调用方保留引用并发出警告；不能擅自挑其中一条冒充“保持原动作”。
+ */
+function actionIndexRemapMap(before, actions) {
+  const byOld = new Map();
+  for (const a of (actions || [])) {
+    if (!before.has(a.id)) continue;
+    const oldIndex = before.get(a.id);
+    if (!Number.isInteger(oldIndex)) continue;
+    if (!byOld.has(oldIndex)) byOld.set(oldIndex, new Set());
+    byOld.get(oldIndex).add(a.index);
+  }
+  const map = new Map();
+  const ambiguous = [];
+  for (const [oldIndex, after] of byOld) {
+    if (after.size !== 1) {
+      ambiguous.push({ from: oldIndex, to: [...after] });
+      continue;
+    }
+    const to = after.values().next().value;
+    if (to !== oldIndex && Number.isInteger(to)) map.set(oldIndex, to);
+  }
+  return { map, ambiguous };
+}
+
+/**
+ * 动作函数目标参数的纯常量算术求值（仅数字 / 括号 / 一元正负 / + - * /）。
+ * 不调用 condEval：不会依赖 t / 角色 / 状态 / 任何函数；除零遵循运行时 BGI 口径返回 0。
+ * 仅接受整段全部消费且结果为有限数，供“整段参数替换为新 index”使用。
+ */
+function evalActionConstantNumber(tokens, start, end) {
+  let p = start;
+  const bad = () => ({ ok: false });
+  function parseAdd() {
+    let left = parseMul();
+    if (!left.ok) return left;
+    while (p < end && tokens[p].t === 'op' && (tokens[p].v === '+' || tokens[p].v === '-')) {
+      const op = tokens[p++].v;
+      const right = parseMul();
+      if (!right.ok) return right;
+      left = { ok: true, value: op === '+' ? left.value + right.value : left.value - right.value };
+    }
+    return left;
+  }
+  function parseMul() {
+    let left = parseUnary();
+    if (!left.ok) return left;
+    while (p < end && tokens[p].t === 'op' && (tokens[p].v === '*' || tokens[p].v === '/')) {
+      const op = tokens[p++].v;
+      const right = parseUnary();
+      if (!right.ok) return right;
+      left = { ok: true, value: op === '*' ? left.value * right.value : (right.value !== 0 ? left.value / right.value : 0) };
+    }
+    return left;
+  }
+  function parseUnary() {
+    if (p >= end) return bad();
+    const t = tokens[p];
+    if (t.t === 'op' && (t.v === '+' || t.v === '-')) {
+      p++;
+      const inner = parseUnary();
+      if (!inner.ok) return inner;
+      return { ok: true, value: t.v === '+' ? inner.value : -inner.value };
+    }
+    return parsePrimary();
+  }
+  function parsePrimary() {
+    if (p >= end) return bad();
+    const t = tokens[p];
+    if (t.t === 'num') { p++; return { ok: true, value: t.v }; }
+    if (t.t === 'lparen') {
+      p++;
+      const inner = parseAdd();
+      if (!inner.ok || p >= end || tokens[p].t !== 'rparen') return bad();
+      p++;
+      return inner;
+    }
+    return bad();
+  }
+  const r = parseAdd();
+  if (!r.ok || p !== end || !Number.isFinite(r.value)) return bad();
+  return r;
+}
+
+/**
+ * 只改写条件函数动作参数中的单个数字字面量，或可静态求值为单一有限数值的纯常量算式；
+ * 原文其余字符（空格 / 换行 / 大小写 / 小数 / 非引用数字 / 动作名 / 无效文本）都不重排。
+ * 使用 condTokenize 的精确 token 位置：
+ *   since(动作) 第0参；count(动作[,开始[,结束]]) 第0参；last-exec(秒[,true/false[,动作]]) 第2参。
+ * 参数允许被透明括号包住，如 since((11111))：直接数字只换数字 token、保留括号；
+ * 常量算式（如 since((11110 + 1)) / since(22222/2)）整段目标参数换成新编号十进制整数字面量。
+ * 运行时对直接 number 和求值结果都做 Math.trunc，所以 11111.9 同样指向 index=11111。
+ * 依赖 t / 角色 / 状态 / 函数调用的动态表达式无法静态确定目标：原样保留并返回 warnings。
+ */
+function rewriteActionIndexRefsText(text, indexMap, actionNames) {
+  const src = String(text === null || text === undefined ? '' : text);
+  if (!src || !indexMap || !indexMap.size) return { text: src, changed: false, replacements: 0, warnings: [] };
+  const parsed = condParse(src, actionNames || []);
+  if (parsed.error) return { text: src, changed: false, replacements: 0, warnings: [], error: parsed.error };
+  if (!parsed.ast) return { text: src, changed: false, replacements: 0, warnings: [] };
+  const tk = condTokenize(src, actionNames || []);
+  if (tk.error) return { text: src, changed: false, replacements: 0, warnings: [], error: tk.error };
+  const tokens = tk.tokens;
+  const replacements = new Map();
+  const warnings = [];
+  const tokenEnd = (t) => t.pos + (t.raw ? t.raw.length : (t.t === 'op' && t.v && t.v.length > 1 ? t.v.length : 1));
+  for (let i = 0; i < tokens.length; i++) {
+    const fn = tokens[i];
+    if (fn.t !== 'ident' || !['since', 'count', 'last-exec'].includes(fn.lower)) continue;
+    if (!tokens[i + 1] || tokens[i + 1].t !== 'lparen') continue;
+    const slot = fn.lower === 'last-exec' ? 2 : 0;
+    const args = [];
+    let depth = 0, argStart = -1;
+    for (let j = i + 1; j < tokens.length; j++) {
+      const t = tokens[j];
+      if (t.t === 'eof') break;
+      if (t.t === 'lparen') {
+        depth++;
+        if (depth === 1) argStart = j + 1;
+      } else if (t.t === 'rparen') {
+        depth--;
+        if (depth === 0) { args.push([argStart, j]); break; }
+      } else if (t.t === 'comma' && depth === 1) {
+        args.push([argStart, j]);
+        argStart = j + 1;
+      }
+    }
+    const range = args[slot];
+    if (!range) continue;
+    const argStartPos = tokens[range[0]].pos;
+    const argEndPos = tokenEnd(tokens[range[1] - 1]);
+    let a = range[0], b = range[1];
+    while (a < b && tokens[a].t === 'lparen' && tokens[b - 1].t === 'rparen') { a++; b--; }
+    if (b <= a) continue;
+    const singleNum = (b - a === 1 && tokens[a].t === 'num') ? tokens[a] : null;
+    if (!singleNum) {
+      // 裸动作名 / 零参数调用按名称引用，不编号；编号变化不需要改。
+      if (b - a === 1 && tokens[a].t === 'ident') continue;
+      if (b - a === 3 && tokens[a].t === 'ident' && tokens[a + 1].t === 'lparen' && tokens[a + 2].t === 'rparen') continue;
+      // 常量算式按原始整段参数求值（透明外层括号也交给求值器）；命中后整段更换，不保留旧算术。
+      const constVal = evalActionConstantNumber(tokens, range[0], range[1]);
+      if (constVal.ok) {
+        const oldIndex = Math.trunc(constVal.value);
+        if (!Number.isFinite(oldIndex) || !indexMap.has(oldIndex)) continue;
+        const to = indexMap.get(oldIndex);
+        if (!Number.isInteger(to) || to === oldIndex || replacements.has(argStartPos)) continue;
+        replacements.set(argStartPos, { start: argStartPos, end: argEndPos, to });
+        continue;
+      }
+      const rawArg = src.slice(tokens[range[0]].pos, tokenEnd(tokens[range[1] - 1]));
+      warnings.push(`${fn.v} 的动作参数「${rawArg.length > 100 ? rawArg.slice(0, 97) + '...' : rawArg}」不是可直接识别的编号或纯常量算式，改号时保持原样`);
+      continue;
+    }
+    const num = singleNum;
+    const oldIndex = Math.trunc(num.v);
+    if (!Number.isFinite(oldIndex) || !indexMap.has(oldIndex)) continue;
+    const to = indexMap.get(oldIndex);
+    if (!Number.isInteger(to) || to === oldIndex || replacements.has(num.pos)) continue;
+    replacements.set(num.pos, { start: num.pos, end: num.pos + num.raw.length, to });
+  }
+  if (!replacements.size) return { text: src, changed: false, replacements: 0, warnings };
+  const list = [...replacements.values()].sort((x, y) => x.start - y.start);
+  let out = '', cursor = 0;
+  for (const r of list) {
+    out += src.slice(cursor, r.start) + String(r.to);
+    cursor = r.end;
+  }
+  out += src.slice(cursor);
+  return { text: out, changed: out !== src, replacements: list.length, warnings };
+}
+
+/** 对全部动作的主条件与全部「其他触发条件」应用一次 old→new 映射，保留无引用文本原样。 */
+function remapActionIndexReferences(indexMap, actions) {
+  const notes = [], warnings = [];
+  let replacements = 0, changedTexts = 0;
+  if (!indexMap || !indexMap.size) return { notes, warnings, replacements, changedTexts };
+  const names = allActionNames(actions);
+  for (const a of (actions || [])) {
+    const applyOne = (text, where) => {
+      if (!text) return text;
+      const r = rewriteActionIndexRefsText(text, indexMap, names);
+      if (r.error) {
+        warnings.push(`动作「${a.name || '(未命名)'}」的${where}无法解析，未改引用：${r.error}`);
+        return text;
+      }
+      if (r.warnings && r.warnings.length) {
+        for (const w of r.warnings) warnings.push(`动作「${a.name || '(未命名)'}」的${where}：${w}`);
+      }
+      if (!r.changed) return text;
+      replacements += r.replacements;
+      changedTexts++;
+      a.conditionAst = null;
+      a.conditionCacheFor = null;
+      notes.push(`动作「${a.name || '(未命名)'}」的${where}${where.startsWith('额外') ? ' ' : ''}中的 index 引用已同步更新`);
+      return r.text;
+    };
+    const nextBase = applyOne(a.conditionText || '', '基础条件');
+    if (nextBase !== (a.conditionText || '')) a.conditionText = nextBase;
+    (a.morePriorities || []).forEach((mp, i) => {
+      const next = applyOne(mp.text || '', `额外条件 #${i + 1}`);
+      if (next !== (mp.text || '')) mp.text = next;
+    });
+  }
+  return { notes, warnings, replacements, changedTexts };
+}
+
+/** 集中改号收尾：由改号前的 id→oldIndex 快照算实际变化，再同步全部条件引用。 */
+function remapActionIndexesAfterMutation(before) {
+  const actions = state.strategy.actions || [];
+  const delta = actionIndexRemapMap(before, actions);
+  const warnings = delta.ambiguous.map((x) => {
+    const targets = x.to.map((v) => (v === null || v === undefined ? '?' : String(v))).join(' / ');
+    return `旧 index=${x.from} 对应多条动作，改号后指向 ${targets}，无法确定引用目标，相关数字引用保持原样`;
+  });
+  // 极端的手工 index/尾号混用可能让“改号后的新 index”与另一条手工动作的 index 相同（校验会报重复）。
+  // 此时仍把引用同步到新号（至少新号仍代表源动作），但必须提醒该数字在运行时可能命中同号的其他动作。
+  for (const [from, to] of delta.map) {
+    const holders = actions.filter((a) => a.index === to);
+    if (holders.length > 1) {
+      warnings.push(`旧 index=${from} 已同步为 index=${to}，但该新编号同时被 ${holders.map((a) => `「${a.name || '(未命名)'}」`).join('、')} 使用，运行时数字引用可能有歧义`);
+    }
+  }
+  const r = remapActionIndexReferences(delta.map, actions);
+  return { map: delta.map, ambiguous: delta.ambiguous, ...r, warnings: [...warnings, ...r.warnings] };
+}
+
 /** 角色下的动作分组（按类型） */
 function actionsOf(actions, character) {
   return actions.filter(a => (a.character || '') === (character || ''));
@@ -492,12 +730,14 @@ function changeActionType(id, newType) {
   }
   const slot = allocateSlot(actions, act.character, newType);
   if (!slot) return { ok: false, error: `「${actionTypeName(newType)}」的序号 1~${capacityOfType(newType)} 已全部被占用，无法转入` };
+  const before = snapshotActionIndexes(actions);
   act.type = newType;
   act.slot = slot;
   act.manualIndex = false;
   if (newType === 1 && act.ensureCast === false) act.ensureCast = true; // 开盾默认勾选
   recomputeIndexes(actions);
-  return { ok: true };
+  const remap = remapActionIndexesAfterMutation(before);
+  return { ok: true, notes: remap.notes, warnings: remap.warnings, replacements: remap.replacements, changedTexts: remap.changedTexts };
 }
 
 /** 同类型内与相邻动作交换顺序（交换第 5 位） */
@@ -513,6 +753,7 @@ function swapActionOrder(id, dir) {
     return { ok: false, error: dir < 0 ? '已经是该类型中 index 最小的动作，无法再上移' : '已经是该类型中 index 最大的动作，无法再下移' };
   }
   const other = siblings[j];
+  const before = snapshotActionIndexes(actions);
   const s1 = act.slot, s2 = other.slot;
   act.slot = s2; other.slot = s1;
   act.manualIndex = false; other.manualIndex = false;
@@ -526,7 +767,8 @@ function swapActionOrder(id, dir) {
     const second = dir > 0 ? act : other;
     actions.splice(lo, 2, first, second);
   }
-  return { ok: true };
+  const remap = remapActionIndexesAfterMutation(before);
+  return { ok: true, notes: remap.notes, warnings: remap.warnings, replacements: remap.replacements, changedTexts: remap.changedTexts };
 }
 
 /** 把一个动作移动到指定 slot（0 表示插入位） */
@@ -538,10 +780,12 @@ function moveActionToSlot(id, slot) {
   if (slot !== 0 && slotTaken(actions, act.character, act.type, slot, act.id)) {
     return { ok: false, error: `尾数 ${slot} 已被同角色同类型的另一条动作占用，请改用其他尾数或先移走那条动作` };
   }
+  const before = snapshotActionIndexes(actions);
   act.slot = slot;
   act.manualIndex = false;
   recomputeIndexes(actions);
-  return { ok: true };
+  const remap = remapActionIndexesAfterMutation(before);
+  return { ok: true, notes: remap.notes, warnings: remap.warnings, replacements: remap.replacements, changedTexts: remap.changedTexts };
 }
 
 /* ---------------- priority 推导 ---------------- */
@@ -1642,6 +1886,7 @@ function planRenumber() {
 /** 应用重排（同时重写条件里的数字引用） */
 function applyRenumber(plan) {
   const actions = state.strategy.actions;
+  const before = snapshotActionIndexes(actions);
   // 先清掉所有手工标记：重排之后一律改由编号规则自动推导
   for (const a of actions) a.manualIndex = false;
   for (const a of actions) {
@@ -1651,29 +1896,11 @@ function applyRenumber(plan) {
       delete a.__newSlot;
     }
   }
-  const rewriteCond = (text) => {
-    const parsed = condParse(text || '', allActionNames(actions));
-    if (parsed.error) return { text, error: parsed.error };
-    const r = condRewriteIndexes(parsed.ast, plan.map);
-    return { text: condToText(r.ast), changed: r.changed };
-  };
-  const notes = [];
-  for (const a of actions) {
-    if (a.conditionText) {
-      const r = rewriteCond(a.conditionText);
-      if (r.error) notes.push(`动作「${a.name}」的基础条件无法解析，未改引用：${r.error}`);
-      else if (r.changed) { a.conditionText = r.text; a.conditionAst = null; notes.push(`动作「${a.name}」的基础条件中的 index 引用已同步更新`); }
-    }
-    (a.morePriorities || []).forEach((mp, i) => {
-      if (!mp.text) return;
-      const r = rewriteCond(mp.text);
-      if (r.error) notes.push(`动作「${a.name}」额外条件 #${i + 1} 无法解析，未改引用：${r.error}`);
-      else if (r.changed) { mp.text = r.text; notes.push(`动作「${a.name}」额外条件 #${i + 1} 中的 index 引用已同步更新`); }
-    });
-  }
   recomputeIndexes(actions);
+  // 用实际重排结果（而不是 plan.map 的假定终值）一次性 old→new 重写；保留原文格式与非引用数字。
+  const remap = remapActionIndexesAfterMutation(before);
   actions.sort((x, y) => x.index - y.index);
-  return notes;
+  return [...remap.notes, ...remap.warnings];
 }
 
 /* ---------------- 优先级条目展开（预览用） ---------------- */
@@ -2761,6 +2988,312 @@ const LS_RECENT = 'bgi_strategy_editor_recent_v1';
 const LS_TEAMS = 'bgi_strategy_editor_teams_v1';
 /** 本地最多保存几支队伍（与原神里可保存的队伍数量一致） */
 const MAX_TEAMS = 20;
+/** 「动作轴预览」页的时间轴模拟设置（只与本地有关，不进战斗策略、也不进策略草稿） */
+const LS_TIMELINE = 'bgi_strategy_editor_timeline_v1';
+
+/* ---------------- 时间轴模拟设置（契约 §5） ---------------- */
+/* v0.37 / zoom-ui：时间轴缩放口径 —— 默认 10×、最大 20×、最小沿用旧 0.2×。
+ * TL_ZOOM_VERSION 是持久化的“旧默认 1× 已完成一次性迁移”的存档版本标记（见 normalizeTlSettings）。 */
+const TL_ZOOM_DEFAULT = 10;
+const TL_ZOOM_MIN = 0.2;
+const TL_ZOOM_MAX = 20;
+const TL_ZOOM_VERSION = 2;
+/** v0.37 / zoom-ui：把任意缩放值归一成合法值。无值 / 非有限 / ≤0 → 默认 10×；
+ *  其它数值夹到 0.2–20（± 按钮到边界后继续按会被夹住，不会跳回默认）。 */
+function tlZoomClamp(v) {
+  if (v === undefined || v === null || v === '') return TL_ZOOM_DEFAULT;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return TL_ZOOM_DEFAULT;
+  return tlClampNum(n, TL_ZOOM_MIN, TL_ZOOM_MAX);
+}
+/** 默认设置。读取 / 修改时都用 normalizeTlSettings 逐字段补默认并 clamp。 */
+const DEFAULT_TL_SETTINGS = {
+  ping: { min: 75, avg: 80, max: 85 },       // ms，0–500
+  scene: 'overworld',                        // 'overworld'|'worldboss'|'domain'
+  ocr: { min: 28, avg: 30, max: 35 },         // 「OCR识别用时」（v0.31 发布默认；对应 BGI「OCR文字识别」性能检测项）
+  ancient: { min: 4, avg: 5, max: 6 },        // 「古树检测用时」（v0.31 发布默认；对应 BGI「古树检测」性能检测项）
+  startSlot: 1,                              // 1..4
+  travelerGender: '荧',                      // '荧'|'空'（v1 数据同一套帧表，仅记录设置）
+  travelerElement: 1,                        // 元素号 1..7，默认冰 1
+  cons: {},                                  // '角色名' -> 0..6（默认从策略 consLevelOf 推导）
+  er: {},                                    // '角色名' -> 200（百分比）；范围 0–500（Q36）
+  startEnergyPct: 100,
+  durationSec: 120,                          // 秒；范围 10–600（Q36）
+  dropRate: 100,
+  transfer: { min: 3, avg: 10, max: 30 },    // 秒；范围 1–60（Q36）
+  lowHpThreshold: 30,                        // 30|33（调试用选项；v0.31 起锁定为内置默认值，不可修改）
+  charHp: 20000,                             // 调试用选项（v0.31 起锁定为内置默认值）；1–200000
+  seed: '',                                  // '' = 自动
+  zoom: TL_ZOOM_DEFAULT,                     // v0.37：默认 10×（旧默认 1× 的存档在 normalizeTlSettings 里一次性迁移）
+  zoomVer: TL_ZOOM_VERSION,                  // v0.37：缩放迁移标记（=2 后用户主动设 1× 也会保留）
+  // ---- v0.19 战斗结束检测 / 视觉识别（唯一权威口径：内置默认战斗设置 §1/§2） ----
+  // 默认值 = 用户实际 BGI 战斗设置；BGI 源码默认（FastCheckEnabled=false 等）不是本编辑器默认值。
+  // 只用于调试 / 校准；v0.31 起这些字段锁死为内置默认值（见 TL_LOCKED_DEBUG_DEFAULTS），UI 不再提供更改入口
+  fightFinishDetect: true,                   // FightFinishDetectEnabled：FastCheck 与 check 指令的总开关
+  fastCheck: true,                           // FastCheckEnabled：主循环命中后的快速战斗结束检测
+  rotateFind: true,                          // RotateFindEnemyEnabled：检测前旋转寻敌（与「敌人可见跳过」互斥）
+  checkAfterSwitchAvatar: true,              // CheckAfterSwitchAvatar：切人后（而非切人前）检测
+  skipFightEndCheckWhenEnemyVisible: false,  // SkipFightEndCheckWhenEnemyVisible：敌人可见时跳过检测（rotateFind 开启时强制关闭）
+  checkPaimonEnabled: true,                  // PaimonEndCheckEnabled：检测时派蒙可见提前返回
+  combatTargeting: true,                     // EnableCombatTargeting：战斗中持续索敌（原 null = 按场景，v0.19 起固定布尔）
+  fastCheckParams: '0.4',                    // 源码格式的 FastCheck 参数串：分号分隔，数字 = CheckTime（秒）、其余 = CheckNames
+  checkTimeMs: 400,                          // CheckTime：两次 FastCheck 的最小间隔（ms，0 = 只按人名触发）；由 fastCheckParams 的数字解析
+  checkNames: [],                            // CheckNames：人名触发列表；UI 不单独显示，由 fastCheckParams 覆盖
+  blockCheckBeforeBattleSeconds: 1,          // BlockCheckBeforeBattleSeconds：开战后阻断检测的秒数（0–10）
+  checkPaimonMs: 200,                        // 派蒙检测延时（ms；UI 显示秒 0.2）
+  rotaryFactor: 12,                          // RotaryFactor：旋转速度（1–13 整数，越大越快；用户「最右再左一格」= 12）
+  checkBeforeBurst: false,                   // CheckBeforeBurst：Q 前检测（JSON 策略路径不读取，仅记录）
+  isFirstCheck: true,                        // IsFirstCheck：尝试面向敌人（JSON 策略路径不读取，仅记录）
+  checkDelayMs: 400,                         // 检查战斗结束的延时（ms，全局；UI 显示秒 0.4）
+  checkDelayTimes: { '钟离': 1400 },         // DelayTimes：'角色名' -> 检测前延时（ms）；默认钟离 1400ms（UI 1.4 秒）
+  checkDetectMs: 400,                        // 按键触发后检查延时（ms；UI 显示秒 0.4）
+  lockLostWaitMs: 500,                       // LockLostWaitTime：脱锁等待时间（ms；UI 显示秒 0.5）
+  targetingIntervalMs: 50,                   // TargetingDetectionInterval：索敌识别间隔（ms）
+  damageNumberMode: 'color',                 // DamageNumberRecognitionMode：'disable'|'ocr'|'color'
+
+  // 折叠状态；也可带 'buff:护盾' / 'cd:E' 这类细分类别键
+  // diag = 「提示与警告（N）」默认收起（Q34），不参与 tlSimKey、不触发重新模拟
+  collapsed: { buff: false, cd: false, diag: true },
+};
+
+const TL_SCENE_VALUES = ['overworld', 'worldboss', 'domain'];
+const TL_GENDER_VALUES = ['荧', '空'];
+const TL_TRAVELER_ELEMENTS = [1, 2, 3, 4, 5, 6, 7];
+/** 伤害数字识别模式（BGI DamageNumberRecognitionMode）：禁用 / OCR 识别 / 颜色识别 */
+const TL_SET_DAMAGE_NUMBER_MODES = ['disable', 'ocr', 'color'];
+
+/**
+ * v0.31：「调试用选项」设置锁定。
+ * 这些字段曾可在「调试用选项…」弹窗里修改；v0.31 起按钮隐藏、字段锁死为本编辑器内置默认值。
+ * 归一化（本地存档加载 / 表单写回 / 重置）会把它们强制覆盖为下表默认值；
+ * 即使用户旧 LS_TIMELINE 里存过修改过的调试字段，加载 / 归一化后也不再生效。
+ * 未来恢复（见 README）：把 TL_DEBUG_SETTINGS_LOCKED 改为 false，并去掉 ui_timeline.js 中调试按钮的 hidden。
+ * allowDebugOverrides 仅用于引擎回归测试显式保留被锁定行为的测试能力；UI / 存档路径永远不传。
+ */
+const TL_DEBUG_SETTINGS_LOCKED = true;
+const TL_LOCKED_DEBUG_DEFAULTS = {
+  lowHpThreshold: 30,
+  charHp: 20000,
+  fightFinishDetect: true,
+  fastCheck: true,
+  fastCheckParams: '0.4',
+  checkTimeMs: 400,
+  checkNames: [],
+  checkAfterSwitchAvatar: true,
+  skipFightEndCheckWhenEnemyVisible: false,
+  checkPaimonEnabled: true,
+  checkPaimonMs: 200,
+  rotateFind: true,
+  rotaryFactor: 12,
+  checkBeforeBurst: false,
+  isFirstCheck: true,
+  checkDelayMs: 400,
+  checkDelayTimes: { '钟离': 1400 },
+  checkDetectMs: 400,
+  combatTargeting: true,
+  lockLostWaitMs: 500,
+  targetingIntervalMs: 50,
+  damageNumberMode: 'color',
+  checkSwitchDelayMs: 50,
+};
+
+/** 默认设置深拷贝（含嵌套对象） */
+function tlDefaultSettings() { return JSON.parse(JSON.stringify(DEFAULT_TL_SETTINGS)); }
+/** 数字 clamp（core.js 要能单独加载 / 单测，不依赖 ui_common.js 的 clamp） */
+function tlClampNum(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+/** 数字兜底 + clamp */
+function tlNumClamp(v, def, lo, hi) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return tlClampNum(n, lo, hi);
+}
+/** min/avg/max 三元组：逐项 clamp；min<=avg<=max 不满足时以 avg 为准修正（契约 §5） */
+function normalizeTlRange(raw, def, lo, hi) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  let min = tlNumClamp(r.min, def.min, lo, hi);
+  let avg = tlNumClamp(r.avg, def.avg, lo, hi);
+  let max = tlNumClamp(r.max, def.max, lo, hi);
+  if (min > avg) min = avg;
+  if (max < avg) max = avg;
+  if (min > max) min = max;
+  return { min, avg, max };
+}
+/**
+ * CheckNames 归一化（v0.8 检测 / 索敌，契约 §5 / 历史设计文档 §5.3）：
+ * 接受字符串数组，或逗号 / 中文逗号 / 分号 / 顿号分隔的字符串；去空、去重、保序。
+ */
+function tlSetNormCheckNames(raw) {
+  const out = [];
+  const push = (v) => {
+    const s = String(v === undefined || v === null ? '' : v).trim();
+    if (s && !out.includes(s)) out.push(s);
+  };
+  if (Array.isArray(raw)) raw.forEach(push);
+  else if (typeof raw === 'string') raw.split(/[,，;；、]/).forEach(push);
+  return out;
+}
+/**
+ * DelayTimes 归一化（v0.19 检测）：'角色名' -> 检测前延时 ms。
+ * 对象按 timeline_sched.js 的 tlNormalizeSettings 口径（非负整数、非法项丢弃）；
+ * 字符串额外接受 UI 的「角色名,秒;…」文本（用户 / 文档里的秒值 ×1000 转毫秒；非法项同样丢弃）。
+ */
+function tlSetNormCheckDelayTimes(raw) {
+  const out = {};
+  const put = (k, v, scale) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    const name = String(k === undefined || k === null ? '' : k).trim();
+    if (!name) return;
+    out[name] = Math.max(0, Math.round(n * (scale || 1)));
+  };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) put(k, v, 1);   // 对象：模型单位就是毫秒
+  } else if (typeof raw === 'string') {
+    for (const seg of raw.split(/[;；]/)) {
+      const s = String(seg || '').trim();
+      if (!s) continue;
+      const m = /^([^,，]+)[,，]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(s);
+      if (m) put(m[1], m[2], 1000);                           // 文本：秒 → 毫秒
+    }
+  }
+  return out;
+}
+/** 数值兜底（与 sched 的 tlNumOr 口径一致：非有限数回默认值） */
+function tlSetNumOr(v, def) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+}
+/** 布尔兜底：字段缺失（undefined / null）用默认值，其余按 !! 归一化 */
+function tlSetBoolOr(v, def) {
+  if (v === undefined || v === null) return !!def;
+  return !!v;
+}
+/**
+ * fastCheckParams 解析（对齐 AutoFightTask.ParseCheckTimeString）：
+ * 分号分隔，纯数字 = CheckTime（秒）→ 毫秒；其余 = 人名（CheckNames）。
+ * @returns {{ timeMs: number|null, names: string[] }}
+ */
+function tlSetParseFastCheckParams(params) {
+  const names = [];
+  let timeMs = null;
+  if (typeof params !== 'string' || !params.trim()) return { timeMs, names };
+  for (const seg of params.split(';')) {
+    const s = String(seg || '').trim();
+    if (!s) continue;
+    const n = Number(s);
+    if (Number.isFinite(n)) { timeMs = Math.max(0, Math.round(n * 1000)); continue; }
+    if (!names.includes(s)) names.push(s);
+  }
+  return { timeMs, names };
+}
+/**
+ * 把任意来源（localStorage / 表单）的设置对象补齐默认值并 clamp 到合法范围。
+ * 返回**新对象**，不修改入参；未识别字段丢弃，`_` 开头的内存字段（_result/_computing…）也丢弃。
+ * v0.19：默认值口径 = 内置默认战斗设置（用户实际 BGI 设置），不是 BGI 源码默认值。
+ * v0.31：调试用选项字段锁定为 TL_LOCKED_DEBUG_DEFAULTS（opts.allowDebugOverrides 仅内部测试用）。
+ * @param {object} [raw]
+ * @param {{allowDebugOverrides?:boolean}} [opts]
+ * @returns {object}
+ */
+function normalizeTlSettings(raw, opts) {
+  const d = tlDefaultSettings();
+  const o = raw && typeof raw === 'object' ? raw : {};
+  // 与源码一致：「旋转寻敌」与「敌人可见时跳过」互斥（AutoFightConfig 的两个 partial changed 方法）
+  const rotateFind = tlSetBoolOr(o.rotateFind, d.rotateFind);
+  // fastCheckParams：缺失时补默认 '0.4'；已存的字符串 / 其它值原样保留（截断 1000），不覆盖用户旧值
+  const fastCheckParams = typeof o.fastCheckParams === 'string'
+    ? o.fastCheckParams.slice(0, 1000)
+    : (o.fastCheckParams === undefined || o.fastCheckParams === null
+      ? d.fastCheckParams
+      : String(o.fastCheckParams).slice(0, 1000));
+  // CheckTime 由 fastCheckParams 里的数字解析（秒→毫秒）；没有数字时才用已存的 checkTimeMs / 默认值
+  const fastCheckCfg = tlSetParseFastCheckParams(fastCheckParams);
+  const checkTimeMs = fastCheckCfg.timeMs !== null
+    ? fastCheckCfg.timeMs
+    : Math.max(0, Math.round(tlSetNumOr(o.checkTimeMs, d.checkTimeMs)));
+  // CheckNames：模型里保留，但 UI 不再单独显示；fastCheckParams 里有人名时以它为准
+  const checkNames = fastCheckCfg.names.length ? fastCheckCfg.names : tlSetNormCheckNames(o.checkNames);
+  const out = {
+    ping: normalizeTlRange(o.ping, d.ping, 0, 500),
+    ocr: normalizeTlRange(o.ocr, d.ocr, 0, 500),
+    ancient: normalizeTlRange(o.ancient, d.ancient, 0, 500),
+    transfer: normalizeTlRange(o.transfer, d.transfer, 1, 60),   // Q36：1–60 秒
+    scene: TL_SCENE_VALUES.includes(o.scene) ? o.scene : d.scene,
+    startSlot: Math.round(tlNumClamp(o.startSlot, d.startSlot, 1, 4)),
+    travelerGender: TL_GENDER_VALUES.includes(o.travelerGender) ? o.travelerGender : d.travelerGender,
+    travelerElement: Math.round(tlNumClamp(o.travelerElement, d.travelerElement, 1, 7)),
+    startEnergyPct: tlNumClamp(o.startEnergyPct, d.startEnergyPct, 0, 100),
+    durationSec: Math.round(tlNumClamp(o.durationSec, d.durationSec, 10, 600)),  // Q36：10–600 秒
+    dropRate: tlNumClamp(o.dropRate, d.dropRate, 0, 500),
+    lowHpThreshold: (Number(o.lowHpThreshold) === 33) ? 33 : d.lowHpThreshold,
+    charHp: Math.round(tlNumClamp(o.charHp, d.charHp, 1, 200000)),   // 调试项（Q35）；范围按历史设计文档 §6.2
+    seed: String(o.seed === undefined || o.seed === null ? '' : o.seed).slice(0, 64),
+    // v0.37 / zoom-ui：默认 10×、范围 0.2–20×。旧存档（无 zoomVer 或版本更低）里保存的旧默认 1× 一次性迁移为 10×，
+    // 输出 zoomVer=2（loadUi 写回）；此后用户主动设的 1× 原样保留。其它已保存的合法自定义值保留（越界只夹范围）。
+    zoom: (o.zoom !== null && o.zoom !== '' && Number(o.zoom) === 1 && !(Number(o.zoomVer) >= TL_ZOOM_VERSION)) ? d.zoom : tlZoomClamp(o.zoom),
+    zoomVer: TL_ZOOM_VERSION,
+    // ---- v0.19 战斗结束检测 / 视觉识别（默认值按 内置默认战斗设置） ----
+    fightFinishDetect: tlSetBoolOr(o.fightFinishDetect, d.fightFinishDetect),
+    fastCheck: tlSetBoolOr(o.fastCheck, d.fastCheck),
+    rotateFind,
+    checkAfterSwitchAvatar: tlSetBoolOr(o.checkAfterSwitchAvatar, d.checkAfterSwitchAvatar),
+    skipFightEndCheckWhenEnemyVisible: !rotateFind && tlSetBoolOr(o.skipFightEndCheckWhenEnemyVisible, d.skipFightEndCheckWhenEnemyVisible),
+    checkPaimonEnabled: tlSetBoolOr(o.checkPaimonEnabled, d.checkPaimonEnabled),
+    // 原 null = 按场景；v0.19 起改为布尔默认 true（旧存档的 null 回退到默认值）
+    combatTargeting: (o.combatTargeting === undefined || o.combatTargeting === null)
+      ? d.combatTargeting : !!o.combatTargeting,
+    fastCheckParams,
+    checkTimeMs,
+    checkNames,
+    blockCheckBeforeBattleSeconds: tlNumClamp(o.blockCheckBeforeBattleSeconds, d.blockCheckBeforeBattleSeconds, 0, 10),  // 0–10 秒（浮点）
+    checkPaimonMs: Math.max(0, Math.round(tlSetNumOr(o.checkPaimonMs, d.checkPaimonMs))),
+    rotaryFactor: Math.round(tlNumClamp(o.rotaryFactor, d.rotaryFactor, 1, 13)),   // 1–13 整数
+    checkBeforeBurst: tlSetBoolOr(o.checkBeforeBurst, d.checkBeforeBurst),
+    isFirstCheck: tlSetBoolOr(o.isFirstCheck, d.isFirstCheck),
+    checkDelayMs: Math.max(0, Math.round(tlSetNumOr(o.checkDelayMs, d.checkDelayMs))),
+    checkDelayTimes: (o.checkDelayTimes === undefined)
+      ? { ...d.checkDelayTimes } : tlSetNormCheckDelayTimes(o.checkDelayTimes),
+    checkDetectMs: Math.max(0, Math.round(tlSetNumOr(o.checkDetectMs, d.checkDetectMs))),
+    lockLostWaitMs: Math.round(tlNumClamp(o.lockLostWaitMs, d.lockLostWaitMs, 0, 5000)),
+    targetingIntervalMs: Math.round(tlNumClamp(o.targetingIntervalMs, d.targetingIntervalMs, 10, 1000)),
+    damageNumberMode: TL_SET_DAMAGE_NUMBER_MODES.includes(o.damageNumberMode) ? o.damageNumberMode : d.damageNumberMode,
+    cons: {},
+    er: {},
+    collapsed: { ...d.collapsed },
+  };
+  // 命座 / 充能：只保留数字（命座 0..6、充能 0..500，Q36）
+  if (o.cons && typeof o.cons === 'object') {
+    for (const [k, v] of Object.entries(o.cons)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) out.cons[String(k)] = Math.round(tlClampNum(n, 0, 6));
+    }
+  }
+  if (o.er && typeof o.er === 'object') {
+    for (const [k, v] of Object.entries(o.er)) {
+      const n = Number(v);
+      if (Number.isFinite(n)) out.er[String(k)] = tlClampNum(n, 0, 500);
+    }
+  }
+  // 折叠状态：保留任意布尔键（buff/cd 以及 'buff:护盾' 这类细分类别）
+  if (o.collapsed && typeof o.collapsed === 'object') {
+    for (const [k, v] of Object.entries(o.collapsed)) {
+      if (typeof v === 'boolean') out.collapsed[String(k)] = v;
+    }
+  }
+  // v0.31：「调试用选项」字段锁死为内置默认值（旧存档 / 表单 / 篡改值一律强制覆盖）
+  const allowDebugOverrides = !!(opts && opts.allowDebugOverrides === true);
+  if (TL_DEBUG_SETTINGS_LOCKED && !allowDebugOverrides) {
+    for (const k of Object.keys(out)) {
+      if (!Object.prototype.hasOwnProperty.call(TL_LOCKED_DEBUG_DEFAULTS, k)) continue;
+      const lv = TL_LOCKED_DEBUG_DEFAULTS[k];
+      out[k] = (lv && typeof lv === 'object') ? JSON.parse(JSON.stringify(lv)) : lv;
+    }
+  } else if (TL_DEBUG_SETTINGS_LOCKED && allowDebugOverrides) {
+    // 显式解锁（仅内部测试）：带标记传给 tlSimulate，避免引擎侧再次归一化时把测试覆盖值锁回
+    out._allowDebugOverrides = true;
+  }
+  return out;
+}
 
 /* ---------------- 全局状态 ---------------- */
 
@@ -2781,11 +3314,13 @@ const state = {
     teamFilterOps: {},      // 队友条件“新增角色前”运算符的选择：'<actId>:<field>' -> 'and' | 'or'
     team: [],               // 模拟队伍（最多 4 人）
     previewCondMode: 'raw', // 优先级预览「动作触发条件」列：'raw' 原始表达式 / 'explain' 释义
+    timeline: normalizeTlSettings(),  // 「动作轴预览」页的模拟设置（含折叠/缩放；模拟结果只放内存 _result）
     showIssues: true,
     convOpen: false,        // 校验面板「隐式转换检查（数值 ↔ 布尔）」是否展开
   },
   rarity: {},               // 角色名 -> '4' | '5'
   qc: {},                   // 快捷插入指令面板的状态（按面板 id）
+  timingRefCats: {},        // 动作卡片「角色动作时序参考」当前选中的动作类别（按动作 id，仅界面状态）
   issues: { errors: [], warnings: [] },
   importDialog: null,
 };
