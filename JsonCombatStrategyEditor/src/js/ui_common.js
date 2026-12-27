@@ -58,7 +58,11 @@ function elementColor(code) {
 function elementDot(code) { return `<span class="dot" style="background:${elementColor(code)}"></span>`; }
 function elementClass(code) { return 'el' + code; }
 
-function rarityOf(name) { return state.rarity[name] || ''; }
+/** 星级：直接取角色表默认值（v0.27 起由 genshin-db 导入；达妮卡/安娜丝塔夏/旅行者预置 5★，见 tools/gen_avatars.mjs）。 */
+function rarityOf(name) {
+  const av = getAvatar(name);
+  return av && (av.rarity === 5 || av.rarity === 4) ? String(av.rarity) : '';
+}
 function rarityStars(name) { const r = rarityOf(name); return r ? `<span class="stars">${'★'.repeat(Number(r))}</span>` : ''; }
 function currentRarityFilterActive() { return state.ui.filterRarity !== 'all'; }
 
@@ -322,88 +326,6 @@ function pickKey(current) {
     $('vkGrid').appendChild(rowEl);
   }
   return p.then(v => (v === 'ok' ? value : null));
-}
-
-/* ---------------- 星级补录 ---------------- */
-
-function openRarityEditor() {
-  let filter = '';
-  const body = `
-    <div class="hint mb">星级只用于角色列表的筛选与显示，不会写进导出的 JSON 策略。修改后自动保存在浏览器本地，也可以导出/导入补丁文件与别人共享。</div>
-    <div class="row mb">
-      <input id="rarSearch" placeholder="搜索角色" style="width:180px">
-      <span class="hint">留空 = 未标注（按星级筛选时会隐藏未标注角色）</span>
-    </div>
-    <div class="rolelist" id="rarList" style="max-height:52vh"></div>`;
-  const p = openModal({
-    title: '星级补录', body,
-    actions: [
-      { label: '全部清空', danger: true, onClick: () => { if (confirm('确定清空所有已补录的星级？')) { state.rarity = {}; saveRarity(); renderRarityList(); } return 'keep'; } },
-      { label: '导出补丁', onClick: () => { downloadText('星级补丁.json', JSON.stringify(state.rarity, null, 2)); return 'keep'; } },
-      { label: '导入补丁', onClick: () => { importRarityPatch(); return 'keep'; } },
-      { label: '关闭', primary: true, value: null },
-    ],
-  });
-  function renderRarityList() {
-    const q = filter.trim();
-    let last = null;
-    const rows = [];
-    for (const av of AVATARS) {
-      if (q && !(av.name.includes(q) || avatarExtraHit(av, q.toLowerCase()))) continue;
-      if (av.code !== last) { rows.push(`<div class="secgroup">${av.code === 0 ? '元素未定/当前角色' : elementLabel(av.code)}</div>`); last = av.code; }
-      const r = rarityOf(av.name);
-      rows.push(`<div class="roleitem">
-        ${elementDot(av.code)}<span class="nm">${esc(av.name)}${av.virtual ? ' <span class="dim">(特殊条目)</span>' : ''}</span>
-        <span class="cnt">${av.virtual ? '' : avatarCodeLabel(av)}</span>
-        <span style="width:120px;text-align:right">
-          <button class="mini ${r === '5' ? 'primary' : ''}" data-rar="5" data-n="${attr(av.name)}">★★★★★</button>
-          <button class="mini ${r === '4' ? 'primary' : ''}" data-rar="4" data-n="${attr(av.name)}">★★★★</button>
-          <button class="mini ${r === '' ? 'primary' : ''}" data-rar="" data-n="${attr(av.name)}">?</button>
-        </span></div>`);
-    }
-    $('rarList').innerHTML = rows.join('') || '<div class="empty">无匹配</div>';
-  }
-  $('rarSearch').oninput = (e) => { filter = e.target.value; renderRarityList(); };
-  $('rarList').onclick = (e) => {
-    const b = e.target.closest('[data-rar]');
-    if (!b) return;
-    const n = b.getAttribute('data-n');
-    const r = b.getAttribute('data-rar');
-    if (r) state.rarity[n] = r; else delete state.rarity[n];
-    saveRarity();
-    renderRarityList();
-  };
-  renderRarityList();
-  return p;
-}
-
-function importRarityPatch() {
-  const inp = document.createElement('input');
-  inp.type = 'file';
-  inp.accept = '.json';
-  inp.onchange = () => {
-    const f = inp.files[0];
-    if (!f) return;
-    const fr = new FileReader();
-    fr.onload = () => {
-      try {
-        const obj = JSON.parse(fr.result);
-        if (!obj || typeof obj !== 'object') throw new Error('内容不是对象');
-        let n = 0;
-        for (const [k, v] of Object.entries(obj)) {
-          if (!getAvatar(k)) continue;
-          if (v === '5' || v === '4') { state.rarity[k] = v; n++; }
-        }
-        saveRarity();
-        openRarityEditor();
-        alert(`已导入 ${n} 条星级补录`);
-      } catch (err) {
-        alert('补丁解析失败：' + err.message);
-      }
-    };
-    fr.readAsText(f, 'utf-8');
-  };
-  inp.click();
 }
 
 /* ---------------- 下载 / 读取文件 ---------------- */

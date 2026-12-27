@@ -1,4 +1,4 @@
-/* 优先级预览页：展开条目、排序、模拟队伍过滤、说明 */
+﻿/* 优先级预览页：展开条目、排序、模拟队伍过滤、说明 */
 
 function renderPreviewPanel() {
   const team = state.ui.team || [];
@@ -215,7 +215,7 @@ function loadTeamDialog() {
       state.ui.team = hit.team.slice(0, 4);
       saveUi();
       closeModal(null);
-      refresh(['preview', 'actions']);
+      refresh(['preview', 'actions', 'timeline']);
       return;
     }
     if (d) {
@@ -249,16 +249,16 @@ const previewHandlers = {
       if (!r) return;
       state.ui.team = r.names.slice(0, 4);
       saveUi();
-      refresh(['preview', 'actions']);
+      refresh(['preview', 'actions', 'timeline']);
     });
   },
   'team-save': () => { saveTeamDialog(); },
   'team-load': () => { loadTeamDialog(); },
-  'team-clear': () => { state.ui.team = []; saveUi(); refresh(['preview', 'actions']); },
+  'team-clear': () => { state.ui.team = []; saveUi(); refresh(['preview', 'actions', 'timeline']); },
   'team-slot-remove': (t) => {
     state.ui.team = (state.ui.team || []).filter(n => n !== t.getAttribute('data-name'));
     saveUi();
-    refresh(['preview', 'actions']);
+    refresh(['preview', 'actions', 'timeline']);
   },
 };
 

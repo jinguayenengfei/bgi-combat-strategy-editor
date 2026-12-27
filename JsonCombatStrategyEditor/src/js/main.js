@@ -15,6 +15,8 @@ const app = {
   lastQcField: null,     // 最后一次聚焦的指令输入框（含光标位置）
   ime: false,            // 输入法是否正在组字
   imePending: false,     // 组字期间有输入被挂起，组字结束后补一次
+  _tlSimTimer: null,     // 动作轴预览：模拟重算的 300ms 防抖定时器
+  _tlSaveTimer: null,    // 动作轴预览：设置写 LS_TIMELINE 的节流定时器
 };
 const sideEl = () => $('side');
 
@@ -30,6 +32,16 @@ function loadUi() {
     const u = JSON.parse(localStorage.getItem(LS_UI) || 'null');
     if (u) Object.assign(state.ui, u);
   } catch (e) { /* 忽略 */ }
+  // 时间轴模拟设置单独存 LS_TIMELINE（不随策略 / 策略草稿保存）：
+  // 逐字段补默认、clamp；旧版可能把它塞在 LS_UI 里，作为兜底来源。
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(LS_TIMELINE) || 'null'); } catch (e) { raw = null; }
+  if (!raw && state.ui.timeline && typeof state.ui.timeline === 'object') raw = state.ui.timeline;
+  state.ui.timeline = normalizeTlSettings(raw);
+  // v0.37 / zoom-ui：无缩放迁移标记（或版本更低）时，上面的归一化已完成旧默认 1×→新默认 10× 的一次性迁移 / 新默认补齐；
+  // 立即把结果（含 zoomVer）写回 LS_TIMELINE，之后用户主动设的 1× 会原样保留，不会被再次当成旧默认迁移。
+  const rawZoomVer = raw && typeof raw === 'object' ? Number(raw.zoomVer) : NaN;
+  if (!(rawZoomVer >= TL_ZOOM_VERSION)) saveTlSettings(state.ui.timeline);
 }
 function saveUi() {
   try {
@@ -43,8 +55,24 @@ function saveUi() {
     delete u.pendingCond;
     delete u.preAvatarSearch;
     delete u.newMoreText;
+    // 时间轴设置单独写 LS_TIMELINE：模拟结果 / 事件流只在内存里，绝不落盘（契约 §5 / 历史设计文档 §10.1-2）
+    const tl = u.timeline;
+    delete u.timeline;
     localStorage.setItem(LS_UI, JSON.stringify(u));
+    if (tl && typeof tl === 'object') saveTlSettings(tl);
   } catch (e) { /* 忽略 */ }
+}
+
+/** 保存时间轴设置到 LS_TIMELINE：只存设置，`_` 开头的内存字段（_result/_computing…）一律剔除 */
+function saveTlSettings(tl) {
+  try {
+    const out = {};
+    for (const k of Object.keys(tl || {})) {
+      if (k.charAt(0) === '_') continue;
+      out[k] = tl[k];
+    }
+    localStorage.setItem(LS_TIMELINE, JSON.stringify(out));
+  } catch (e) { /* 本地存储不可用时忽略 */ }
 }
 
 /** 策略名称（未填时用「未命名策略」） */
@@ -356,6 +384,8 @@ function modelFieldValue(kind, id, field, idx, sub) {
     return a.teammates[field];
   }
   if (kind === 'charlist') return state.ui[field];
+  // 动作轴预览页的模拟设置：只读 state.ui.timeline（不进 state.strategy）
+  if (kind === 'tl') return tlSettingValue(field);
   return undefined;
 }
 
@@ -411,7 +441,7 @@ const FLUSH_SKIP_FIELDS = new Set(['text', 'avatarSearch', 'search']);
 function flushDomToModel() {
   if (typeof document === 'undefined') return;
   if (app._flushing) return;               // 防重入：写回过程中不再嵌套一次写回
-  const panes = ['paneInfo', 'paneActions', 'panePreview']
+  const panes = ['paneInfo', 'paneActions', 'panePreview', 'paneTimeline']
     .map(id => (typeof $ === 'function' ? $(id) : null))
     .filter(el => el && el.querySelectorAll);
   const roots = panes.length ? panes : [document];
@@ -513,6 +543,7 @@ function stampRenderedPanels() {
   stampRenderedValues(document.getElementById('paneInfo'));
   stampRenderedValues(document.getElementById('paneActions'));
   stampRenderedValues(document.getElementById('panePreview'));
+  stampRenderedValues(document.getElementById('paneTimeline'));
 }
 
 /** 记住可滚动容器（如角色列表）的滚动位置，重建 DOM 后原样恢复，避免列表跳到最顶 */
@@ -542,6 +573,7 @@ function renderChrome() {
     ['info', '策略信息 / 导入导出'],
     ['actions', '动作编辑'],
     ['preview', '优先级预览'],
+    ['timeline', '动作轴预览'],
   ];
   $('tabs').innerHTML = tabs.map(([k, name]) => `<button data-act="tab" data-tab="${k}" class="${state.ui.tab === k ? 'on' : ''}">${name}</button>`).join('');
   for (const [k] of tabs) {
@@ -774,6 +806,12 @@ function bindEvents() {
     window.addEventListener('beforeunload', () => {
       clearTimeout(app._saveTimer);
       app._saveTimer = null;
+      // 动作轴预览的设置是节流写的：关页前把还没落盘的那次补上（不进策略草稿）
+      if (typeof saveTlSettings === 'function' && state.ui && state.ui.timeline) {
+        clearTimeout(app._tlSaveTimer);
+        app._tlSaveTimer = null;
+        saveTlSettings(state.ui.timeline);
+      }
       saveDraftNow();
     });
   }
@@ -833,9 +871,13 @@ function onFieldChange(el, isInput) {
   // 免得本地草稿里出现一堆只改到一半的名称；其他字段维持原来的“立即保存”。
   // 这里刻意不看 isInput：input / change / 输入法组字结束（compositionend 补的那次）都可能出现在
   // 用户还没输完的时候（微软拼音等输入法尤其明显），一律按「还没改完」处理。
+  // 动作轴预览页的模拟设置（data-kind="tl"）属于浏览器本地 UI 状态：
+  // 只写 state.ui.timeline + LS_TIMELINE，绝不触发 markDirty / 策略草稿保存（历史设计文档 §10.1-1）。
   const defer = isInfoKeyField(el);
-  markDirty(defer);
+  if (kind !== 'tl') markDirty(defer);
   const r = h(info, isInput);
+  // 时间轴设置不能走 refresh()（refresh 末尾会 markDirty）：重算与局部重绘由 tl 字段处理器自己排
+  if (kind === 'tl') return;
   if (r === true) rerenderCurrent(true);
   else if (r === 'refresh') refresh(['info', 'actions', 'preview']);
 }
@@ -1335,10 +1377,11 @@ function boot() {
   app.panels.info = { render: renderInfoPanel };
   app.panels.actions = { render: renderActionsPanel };
   app.panels.preview = { render: renderPreviewPanel };
-  Object.assign(app.handlers, infoHandlers, actionsHandlers, previewHandlers, {
+  app.panels.timeline = { render: renderTimelinePanel };
+  Object.assign(app.handlers, infoHandlers, actionsHandlers, previewHandlers, timelineHandlers, {
     toggleIssues: () => { state.ui.showIssues = !state.ui.showIssues; saveUi(); renderChrome(); renderSide(); },
   });
-  Object.assign(app.fieldHandlers, infoFieldHandlers, actionsFieldHandlers, previewFieldHandlers);
+  Object.assign(app.fieldHandlers, infoFieldHandlers, actionsFieldHandlers, previewFieldHandlers, timelineFieldHandlers);
 
   $('btnIssues').onclick = () => { state.ui.showIssues = !state.ui.showIssues; saveUi(); renderChrome(); renderSide(); };
 

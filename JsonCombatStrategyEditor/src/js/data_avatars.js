@@ -1,7 +1,9 @@
 /* 自动生成，请勿手工编辑：由 tools/gen_avatars.mjs 从 BetterGI 源码生成。
- * 数据源：GameTask/AutoFight/Assets/combat_avatar.json + GameTask/AutoCombo/AvatarProfiles.cs
+ * 数据源：GameTask/AutoFight/Assets/combat_avatar.json + GameTask/AutoCombo[/ComboBuild]/AvatarProfiles.cs
+ * 快照：better-genshin-impact-0.67.0（自动探测 better-genshin-impact-*；可用 --bgi 指定）
  * code=动作编号第2位(元素类型)，seq=第3~4位(角色标识)，两者决定动作检索次序。
- * rarity 一律留空，由网页内「星级补录」维护（存 localStorage，可导出补丁）。 */
+ * 已有角色的 code/seq/id 由生成脚本与基线逐条比对，保证不漂移；新角色追加到元素组末尾。
+ * rarity 默认来自 genshin-db（4/5）；genshin-db 未收录的新角色用 RARITY_FALLBACK 预置；网页直接显示默认星级（无人工补录入口）。 */
 const AVATARS = [
  {
   "code": 0,
@@ -20,6 +22,7 @@ const AVATARS = [
   "id": "20000000",
   "element": 0,
   "noElement": true,
+  "rarity": 5,
   "note": "荧/空 同一角色的两种性别；元素随命途变化，BetterGI 不识别其元素属性",
   "alias": [
    "主角",
@@ -52,6 +55,7 @@ const AVATARS = [
   "id": "10000117",
   "element": 0,
   "noElement": true,
+  "rarity": 5,
   "note": "无元素档案（主角类/特殊角色），BetterGI 不识别其元素属性",
   "alias": [
    "奇偶(男)",
@@ -65,6 +69,7 @@ const AVATARS = [
   "id": "10000118",
   "element": 0,
   "noElement": true,
+  "rarity": 5,
   "note": "无元素档案（主角类/特殊角色），BetterGI 不识别其元素属性",
   "alias": [
    "奇偶(女)",
@@ -79,6 +84,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Kamisato Ayaka",
    "Ayaka",
@@ -101,6 +107,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kaeya",
    "盖亚",
@@ -121,6 +128,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Qiqi",
    "僵尸",
@@ -137,6 +145,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Chongyun",
    "纯阳之体",
@@ -151,6 +160,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Ganyu",
    "椰羊",
@@ -166,6 +176,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Diona",
    "迪欧娜",
@@ -185,6 +196,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Rosaria",
    "罗莎莉娅",
@@ -215,6 +227,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Eula",
    "优拉",
@@ -233,6 +246,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Aloy"
   ]
@@ -245,6 +259,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Shenhe",
    "神鹤",
@@ -261,6 +276,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Layla",
    "莱依菈",
@@ -276,6 +292,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Mika",
    "鹦鹉",
@@ -291,6 +308,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Freminet",
    "非米尼",
@@ -305,6 +323,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Wriothesley",
    "莱欧",
@@ -322,6 +341,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Charlotte",
    "夏洛",
@@ -340,6 +360,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Citlali",
    "西特菈莉",
@@ -359,6 +380,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Escoffier",
    "厨师",
@@ -375,6 +397,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Skirk",
    "丝柯可",
@@ -389,6 +412,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Lohen"
   ]
@@ -401,6 +425,7 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Sandrone",
    "Marionette"
@@ -414,8 +439,22 @@ const AVATARS = [
   "element": 1,
   "elementName": "冰元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Odette"
+  ]
+ },
+ {
+  "code": 1,
+  "name": "安娜丝塔夏",
+  "seq": 22,
+  "id": "10000149",
+  "element": 1,
+  "elementName": "冰元素",
+  "noElement": false,
+  "rarity": 5,
+  "alias": [
+   "Anastasya"
   ]
  },
  {
@@ -426,6 +465,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Diluc",
    "卢姥爷",
@@ -450,6 +490,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Amber",
    "安伯",
@@ -470,6 +511,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Xiangling",
    "香玲",
@@ -487,6 +529,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "逃跑的太阳",
    "Klee",
@@ -513,6 +556,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Bennett",
    "点赞哥",
@@ -535,6 +579,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Xinyan",
    "辛炎",
@@ -550,6 +595,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Hu Tao",
    "HuTao",
@@ -575,6 +621,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Yanfei",
    "烟老师",
@@ -590,6 +637,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Yoimiya",
    "霄宫",
@@ -607,6 +655,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Thoma",
    "家政官",
@@ -624,6 +673,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Dehya",
    "迪希亚",
@@ -640,6 +690,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Lyney",
    "林妮",
@@ -657,6 +708,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "chevreuse",
    "夏沃雷"
@@ -670,6 +722,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Gaming",
    "jiaming",
@@ -689,6 +742,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Arlecchino",
    "阿雷奇诺",
@@ -707,6 +761,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Mavuika",
    "火神",
@@ -725,6 +780,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Durin"
   ]
@@ -737,6 +793,7 @@ const AVATARS = [
   "element": 2,
   "elementName": "火元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Nicole"
   ]
@@ -749,6 +806,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Barbara",
    "巴巴拉",
@@ -768,6 +826,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Xingqiu",
    "秋秋人",
@@ -785,6 +844,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Tartaglia",
    "Childe",
@@ -807,6 +867,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Mona",
    "穷鬼",
@@ -830,6 +891,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Sangonomiya Kokomi",
    "Kokomi",
@@ -851,6 +913,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Yelan",
    "夜阑",
@@ -867,6 +930,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Kamisato Ayato",
    "Ayato",
@@ -887,6 +951,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Nilou",
    "尼露",
@@ -903,6 +968,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Candace",
    "坎迪斯"
@@ -916,6 +982,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Neuvillette",
    "那维",
@@ -936,6 +1003,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Furina",
    "Focalors",
@@ -953,6 +1021,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Sigewinne",
    "希格文",
@@ -968,6 +1037,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Mualani",
    "马拉尼",
@@ -986,6 +1056,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Dahlia",
    "塔利亚",
@@ -1002,6 +1073,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Aino"
   ]
@@ -1014,6 +1086,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Columbina",
    "少女",
@@ -1030,6 +1103,7 @@ const AVATARS = [
   "element": 3,
   "elementName": "水元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "沃",
    "水妖",
@@ -1044,6 +1118,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Lisa",
    "图书管理员",
@@ -1060,6 +1135,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Razor",
    "狼少年",
@@ -1079,6 +1155,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Beidou",
    "大姐头",
@@ -1094,6 +1171,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Fischl",
    "皇女",
@@ -1115,6 +1193,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Keqing",
    "刻情",
@@ -1141,6 +1220,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Raiden Shogun",
    "Raiden",
@@ -1165,6 +1245,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kujou Sara",
    "Sara",
@@ -1183,6 +1264,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Yae Miko",
    "Miko",
@@ -1210,6 +1292,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kuki Shinobu",
    "Kuki",
@@ -1233,6 +1316,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Dori",
    "多利",
@@ -1248,6 +1332,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Cyno",
    "塞诺",
@@ -1264,6 +1349,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Sethos",
    "塞索斯",
@@ -1279,6 +1365,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Clorinde",
    "琳德",
@@ -1296,6 +1383,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Ororon",
    "庇笛",
@@ -1312,6 +1400,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Iansan",
    "123",
@@ -1328,6 +1417,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Varesa",
    "瓦蕾莎",
@@ -1351,6 +1441,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Ineffa",
    "机器人",
@@ -1365,6 +1456,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Flins"
   ]
@@ -1377,6 +1469,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Alyosha"
   ]
@@ -1389,6 +1482,7 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Valeriy"
   ]
@@ -1401,10 +1495,24 @@ const AVATARS = [
   "element": 4,
   "elementName": "雷元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Mitya",
    "米神",
    "天才小子"
+  ]
+ },
+ {
+  "code": 4,
+  "name": "达妮卡",
+  "seq": 22,
+  "id": "10000147",
+  "element": 4,
+  "elementName": "雷元素",
+  "noElement": false,
+  "rarity": 5,
+  "alias": [
+   "Danica"
   ]
  },
  {
@@ -1415,6 +1523,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Jean",
    "团长",
@@ -1431,6 +1540,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Venti",
    "温蒂",
@@ -1456,6 +1566,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Xiao",
    "打桩机",
@@ -1481,6 +1592,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Sucrose",
    "sucrose"
@@ -1494,6 +1606,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Kaedehara Kazuha",
    "Kazuha",
@@ -1511,6 +1624,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Sayu",
    "小狸猫",
@@ -1527,6 +1641,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "shikanoin heizou",
    "Heizou",
@@ -1545,6 +1660,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Wanderer",
    "散兵",
@@ -1565,6 +1681,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Faruzan",
    "法露珊",
@@ -1587,6 +1704,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Lynette",
    "林妮特",
@@ -1606,6 +1724,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Xianyun",
    "流云",
@@ -1627,6 +1746,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Chasca",
    "武卡",
@@ -1642,6 +1762,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Lanyan",
    "蓝燕",
@@ -1662,6 +1783,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Yumemizuki Mizuki",
    "Mizuki",
@@ -1686,6 +1808,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Ifa",
    "哥们",
@@ -1700,6 +1823,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Jahoda"
   ]
@@ -1712,6 +1836,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Varka",
    "团长",
@@ -1726,6 +1851,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Prune"
   ]
@@ -1738,6 +1864,7 @@ const AVATARS = [
   "element": 5,
   "elementName": "风元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "没头脑",
    "风仙",
@@ -1752,6 +1879,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Ningguang",
    "富婆",
@@ -1767,6 +1895,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Zhongli",
    "摩拉克斯",
@@ -1788,6 +1917,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Noelle",
    "女仆",
@@ -1803,6 +1933,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Albedo",
    "可莉哥哥",
@@ -1826,6 +1957,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Gorou",
    "柴犬",
@@ -1842,6 +1974,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Arataki Itto",
    "Itto",
@@ -1871,6 +2004,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Yun Jin",
    "yun jin",
@@ -1888,6 +2022,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "navia",
    "大小姐",
@@ -1908,6 +2043,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Chiori",
    "千只",
@@ -1924,6 +2060,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kachina",
    "卡奇娜",
@@ -1942,6 +2079,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Xilonen",
    "豹女",
@@ -1960,6 +2098,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Zibai",
    "白马仙人",
@@ -1974,6 +2113,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Illuga",
    "少爷",
@@ -1988,6 +2128,7 @@ const AVATARS = [
   "element": 6,
   "elementName": "岩元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Linnea"
   ]
@@ -2000,6 +2141,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kirara",
    "大猫猫",
@@ -2024,6 +2166,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Collei",
    "柯来",
@@ -2043,6 +2186,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Tighnari",
    "提那里",
@@ -2058,6 +2202,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Nahida",
    "草神",
@@ -2082,6 +2227,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Yaoyao",
    "遥遥",
@@ -2097,6 +2243,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Alhaitham",
    "海哥",
@@ -2114,6 +2261,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 4,
   "alias": [
    "Kaveh",
    "艾尔海森室友"
@@ -2127,6 +2275,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Baizhu",
    "长生",
@@ -2141,6 +2290,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Emilie",
    "调香师",
@@ -2157,6 +2307,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Kinich",
    "基哥",
@@ -2172,6 +2323,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Lauma"
   ]
@@ -2184,6 +2336,7 @@ const AVATARS = [
   "element": 7,
   "elementName": "草元素",
   "noElement": false,
+  "rarity": 5,
   "alias": [
    "Nefer"
   ]
