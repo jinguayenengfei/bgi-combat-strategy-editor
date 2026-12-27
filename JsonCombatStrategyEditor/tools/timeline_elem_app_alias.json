@@ -1,0 +1,186 @@
+{
+  "version": 2,
+  "accounting": {
+    "noStatusKeyRows": 13,
+    "noStatusKeys": 11,
+    "unresolvedStatusRows": 5,
+    "unresolvedStatusKeys": 5,
+    "why": "v0.30 别名记账核实：源 owner_status_key 为空的行共 13 行，但 unmapped 仅列 11 个 noStatus 键——不是漏登 2 条。gen/check 的 gk 归一 aether*→lumine*，`lumineanemo|Slitting Wind (A1)|` 覆盖 2 行（aetheranemo first=19 + lumineanemo first=21），`luminegeo|Frenzied Rockslide (A4)|` 覆盖 2 行（aethergeo first=18 + luminegeo first=20）；其余 9 个 noStatus 键各覆盖 1 行 → 11 键覆盖 13 行。v0.29 extras 报告 §2E/§6.8 所称「另 2 条未列」即这 2 对 aether/lumine 镜像行。v0.30 起两个键进 ownerless：lumine 行（编辑器「旅行者（风/岩）」采用女/荧动作帧）按 N5 起手排 effect tick，aether 行（男帧偏移 19/18）标 ownerlessApply='mirror' 只登记不排，仍由本 unmapped 原键登记。"
+  },
+  "source": "v0.28 TL_ELEM_APP 主状态别名表（gen 别名表；不改 extract 源 effect_elemental_application.json 的 owner_status_key）。aliases：源行 owner_status_key 为空时按 <gk>|<ability> 映射到宿主持有状态（rawKey 经 gen 的 (gk, rawKey) 解析到 TL_STATUS_KEYS；kind=host 效果所属状态 / kind=gate 同动作添加的状态仅作 action_start tick 列表的 ef 门控）。unmapped：v0.28 逐条审计后不能精确映射的无状态键/未解析行的源口径登记（每条给源码/数据证据与建议）；check 要求 TL_ELEM_APP 里 ownerStatus=null 的每一行都在 unmapped 登记。v0.29 ownerless：可由动作起手锚定、无需 owner 状态的条目（key 同 unmapped 的 <gk>|<ability>|<owner_status_key>；anchorAction=burst/skill；applyVia='effect'=由 ELEM_APP 按动作起手（+ 非最大档 hold shift）排期，applyVia='hit'=动作 hit 的 hxd 已结算同一附着，只登记不重复排 tick）。ownerStatus 仍为 null；unmapped 保留原登记（含已由 ownerless 落地的 7 行）以兼容既有 check 与源口径统计；剩余待办 = unmapped − ownerless（7 无状态键 + 4 未解析），由 stats.noStatusKeyPending / unresolvedStatusPending 给出数字。",
+  "aliases": {
+    "diluc|Dawn (Tick)": {
+      "rawKey": "diluc-q",
+      "kind": "host",
+      "why": "Dawn DoT 属 Q 的 dawn 场；diluc/burst.go:38 在 Q 起手 +0 加 diluc-q（720f）；源行 tick_reference=action_start / tick_action=burst / ticks=[112,124] → 引擎在 burst 起手 +112/+124 排，时点精确",
+      "src": "internal/characters/diluc/burst.go:38,53-96"
+    },
+    "diluc|Dawn (Explode)": {
+      "rawKey": "diluc-q",
+      "kind": "host",
+      "why": "单跳 first=202 以 Q 起手为基准（burst.go:88-108 1.7s 爆炸）；diluc-q 在 Q 起手 +0 加 → 引擎 statusAdd(+0)+202 精确",
+      "src": "internal/characters/diluc/burst.go:38,88-108"
+    },
+    "kujousara|Tengu Juurai: Stormcluster": {
+      "rawKey": "sara-attack-buff",
+      "kind": "gate",
+      "why": "Q 落雷场无领域状态（burst ef 仅 sara-attack-buff）；sara/burst.go:65 attackBuff 在 C0 即加（+52），:92 C4 再加；源行 tick_reference=action_start / tick_action=burst / ticks=[100] → 引擎在 burst 起手 +100 排；sara-attack-buff 仅作 ef 门控，不是落雷场状态",
+      "src": "internal/characters/sara/burst.go:65,92"
+    }
+  },
+  "ownerless": {
+    "kamisatoayaka|Soumetsu (Bloom)|": {
+      "anchorAction": "burst",
+      "applyVia": "hit",
+      "why": "Bloom 单跳 first=404 以 Q 起手为基准（ayaka/burst.go:14 burstHitmark=104、:60-69 QueueAttack(104, 104+300)）；对应 burst hm[19]=[104,404] 的 hxd[19] 已带附着（appliesElement，ICDTagElementalBurst）→ 附着由 Hit 路径结算；若再排 ELEM_APP tick 会在同帧与 hit 共用同一 icdIdx（ICDTagElementalBurst）并多推 ICD 计数，故 ownerlessApply='hit' 只登记不排 tick。",
+      "src": "internal/characters/kamisatoayaka/burst.go:14,60-69, data/effect_hitmarks.json Soumetsu (Bloom) observed_action [404], TL_ACTIONS burst hm[19]/hxd[19]"
+    },
+    "kamisatoayaka|Soumetsu (Cutting)|": {
+      "anchorAction": "burst",
+      "applyVia": "hit",
+      "why": "19 跳 104+15i 与 burst hm[0..18]=[104,104+15i] 逐跳同帧（ayaka/burst.go:79-88），hxd 已逐跳带附着（appliesElement 的 8 跳 + 其余 0 耐久不推进 ICD）→ 附着由 Hit 路径结算。若 ELEM_APP 再排 19 tick：同帧 hit 先结算、tick 被 ICD 挡或反推计数器，实跑会把 cryo 附着帧从 [104,239,254,404] 改写为 [104,134,164,194,239,254,284,314,404]；故 ownerlessApply='hit' 只登记不排 tick（ICD 逐跳结果仍由 hxd 驱动）。",
+      "src": "internal/characters/kamisatoayaka/burst.go:14,79-88, data/effect_hitmarks.json Soumetsu (Cutting) observed_action 19 跳, TL_ACTIONS burst hm[0..18]/hxd[0..18]"
+    },
+    "klee|Jumpy Dumpty (Mine)|": {
+      "anchorAction": "skill",
+      "applyVia": "effect",
+      "why": "地雷爆炸 2 发同帧 first=240 以 E 起手为基准（klee/skill.go:76-78 mineHitmark 默认 240、:123 cooldownDelay=33、:140-150 QueueAction(+33) 内 QueueAttackWithSnap(mineHitmark-33=207) → 33+207=240）；TL_ACTIONS E 无地雷 hitmark（hm=[]，只有 a1-spark@+71）→ 只能由 ELEM_APP 按 skill 起手 +240 排（hitsPerTrigger=2）。E 的 a1-spark 不是地雷宿主，映射会整体错 +71。",
+      "src": "internal/characters/klee/skill.go:76-78,123,140-150, data/effect_hitmarks.json Jumpy Dumpty (Mine) observed_action [240,240]"
+    },
+    "mona|Mirror Reflection of Doom (Explode)|": {
+      "anchorAction": "skill",
+      "applyVia": "hit",
+      "offsetsByHold": { "0": [329], "1": [344] },
+      "why": "E 虚影爆炸 = skillHitmarks[hold]+243（mona/skill.go:14 {86,101}、:66-77 QueueAttack(aiExplode, ap, 0, skillHitmarks[hold]+243) → tap 329 / hold 344，以 E 起手为基准）；TL_ACTIONS E 的 hit hm=[[0,329,...]]（hold 变体 hm=[[0,344,...]]）hxd 已带 hydro 附着 → 由 Hit 路径结算；ELEM_APP 再排同帧 tick 只会与 hit 共用 icdIdx 被挡并多推计数，故 ownerlessApply='hit' 只登记（tap/hold 偏移分档记录）不排 tick。",
+      "src": "internal/characters/mona/skill.go:14,66-77, TL_ACTIONS skill hm tap/hold, data/effect_hitmarks.json Mirror Reflection of Doom (Explode) damage_offsets [329]/[344]"
+    },
+    "venti|Wind's Grand Ode|": {
+      "anchorAction": "burst",
+      "applyVia": "effect",
+      "why": "风场 DoT 20 跳 106+24i（venti/burst.go:60-64；8s）以 Q 起手为基准；TL_ACTIONS Q 只有首跳 hm=[[104,106,...]]（且因 launch 164 > al 95，引擎 _endAction natural 会把该 hit 作废，基线 0 次附着）→ 20 跳全部由 ELEM_APP 按 burst 起手排；首跳 106 即首附着，与 gcsim 的 3 击 ICD（reset 60）一致（实附着 106,178,250,322,394,466,538）。",
+      "src": "internal/characters/venti/burst.go:60-64, TL_ACTIONS burst hm=[[104,106,270,5]], data/effect_hitmarks.json Wind's Grand Ode tick_pattern [106,130,154,178,202]"
+    },
+    "xinyan|Riff Revolution (DoT)|": {
+      "anchorAction": "burst",
+      "applyVia": "effect",
+      "why": "灼热节拍 7 段 57+17i（xinyan/burst.go:20 burstDoT1Hitmark=57、:61-86 首段+17f×6）以 Q 起手为基准；TL_ACTIONS Q 只有初始物理 hit hm=[[22,22,...]]，DoT 不在 hit 表 → 由 ELEM_APP 按 burst 起手排 7 跳；与初始 hit 不同 icdIdx/元素（物理 hit 不推进火 ICD），无重复。",
+      "src": "internal/characters/xinyan/burst.go:20,61-86, data/effect_hitmarks.json Riff Revolution (DoT) observed_action [57,74,91,108,125,142,159]"
+    },
+    "chiori|Fluttering Hasode (Tamato)|skillDoll": {
+      "anchorAction": "skill",
+      "applyVia": "effect",
+      "offsetsByHold": { "0": [60, 276, 492, 708, 924], "1": [75, 291, 507, 723, 939] },
+      "why": "人偶（skillDoll）周期攻击：源 tick_offsets [41,257,473,689,905] 以人偶生成（spawn）为基准（chiori/skill.go:16 skillCDStarts=[19,34] 即 tap/hold spawn 帧、:136/:154 在 E+19(tap)/E+34(hold) spawn、:22-26 skillDollDuration=1050/startDelay=36/interval=216/attackDelay=5、:172-175 newTicker + Tasks.Add(tick, 36)、:191-221 命中再 +5 → 生成+41 首击、每 216f、1050f 内 5 跳）。相对动作起手 = spawn + [41+216i]：tap [60,276,492,708,924] / hold=1 [75,291,507,723,939]；hold 取 min(max(p['hold'],0),1)（chiori/skill.go:72），只有 0/1 两档。非最大档（中途松键，如 E 0.5s）由引擎 hold shift 整体后移（60+11=71 = press+60+shift，等价 spawn@P+19+shift+41）。E 的 Upward Sweep hit（hm [21,37]）与 doll 共用 ICDTagChioriSkill：hit 先结算、首跳 60 被 ICD 挡，与 gcsim 一致。",
+      "src": "internal/characters/chiori/skill.go:15-16,22-26,136,140-154,172-175,191-221, data/effect_hitmarks.json Fluttering Hasode (Tamato) inferred.periodic_action [60,276,492,708,924]"
+    },
+    "mona|Mirror Reflection of Doom (Tick)|": {
+      "anchorAction": "skill",
+      "applyVia": "effect",
+      "offsetsByHold": { "0": [86, 145, 204, 263], "1": [101, 160, 219, 278] },
+      "why": "E 虚影周期 tick：Tap E 4 跳 86+59i → [86,145,204,263]；Hold E 用 skillHitmarks[1]=101 → [101,160,219,278]（mona/skill.go:14 `skillHitmarks={86,101}`、:60-64 `for i := skillHitmarks[hold]; i < 300; i += 59`；:38-42 `hold := 0; if p['hold'] != 0 { hold = 1 }` → 任意 hold≥1 都取 1）。TL_ACTIONS E 的 hit 只有 Explode（633/635 hm=[[0,344/329,...]]，hxd icdIdx 64 = ICDTagNone/ICDGroupDefault）；Tick 用 ICDTagElementalArt/ICDGroupDefault（icdIdx 16，reset 150、序列 [1,0,0,…]），hit 表无同帧 Tick hit → 不双计；由 ELEM_APP 按 E 起手排 effect：tap 实附着 86/263、hold 实附着 101/278，Explode hit 走自己的 icdIdx 64 照常附着。raw 的 hold=2 变体（TL_ACTIONS 634）与 hold=1 同 hm/al，但 TL_HOLD 莫娜 skill 只有 tap/hold=1 两档（_holdTier 对任意长按返回 tier 1、p=hold=1），634 不参与选择，故只登记 0/1 两档（holdTier 1 = 最大档、shift=0；tap 若经 0.2s 短按进入，F=86 > 按住 12f → shift=0）。",
+      "src": "internal/characters/mona/skill.go:13-14,38-66, TL_ACTIONS skill 633(hold=1)/634(hold=2,未被 TL_HOLD 选择)/635(tap), data/effect_elemental_application.json Mirror Reflection of Doom (Tick) tick_offsets [86,145,204,263] tick_reference=action_start tick_action=skill"
+    },
+    "lumineanemo|Slitting Wind (A1)|": {
+      "anchorAction": "attack",
+      "normalIndex": 5,
+      "applyVia": "effect",
+      "mirrorRawChars": ["aetheranemo"],
+      "why": "风主 A1「裂空之风」：Attack() 在普攻起手末尾调 c.a1()（traveler/common/anemo/attack.go:100），a1 仅在 NormalCounter==NormalHitNum-1（=4，即第 5 段 N5；normalHitNum=5、NormalCounter 0 基）时 QueueCharTask(..., a1Hitmark[gender])（anemo/asc.go:13-41）；a1Hitmark=[19(aether/空),21(lumine/荧)]（anemo/attack.go:18）→ 相对 N5 攻击起手 S：荧/lumine S+21、空/aether S+19（不是命中触发；N1..N4 不触发）。ICDTagNone/ICDGroupPoleExtraAttack（icdIdx 66）、风 25、hitsPerTrigger=1。编辑器只有一个「旅行者（风）」：TL_ACTIONS attack 的 hm（N1 16/N2 10/N3 19/N4 23/N5 14）与 al（32/23/39/45/64）来自女/荧帧表（anemo/attack.go attackHitmarks[1]），故 lumine 行按 anchorAction='attack' + anchorNormalIndex=5 只在 rec.ni===5 时由 ELEM_APP 排 S+21 effect；aether 行是同机制另一性别的偏移 19（男帧），编辑器无男帧动作数据，标 ownerlessApply='mirror' 只登记不排（否则同一次 N5 会同时排 19 与 21 两跳）。",
+      "src": "internal/characters/traveler/common/anemo/asc.go:13-41, anemo/attack.go:18,24,64-100, TL_ACTIONS attack ni=5 hm=[[14,14,4,0]], data/effect_elemental_application.json Slitting Wind (A1) aetheranemo first=19 / lumineanemo first=21"
+    },
+    "luminegeo|Frenzied Rockslide (A4)|": {
+      "anchorAction": "attack",
+      "normalIndex": 5,
+      "applyVia": "effect",
+      "mirrorRawChars": ["aethergeo"],
+      "why": "岩主 A4「岩崩」：Attack() 在普攻起手末尾调 c.a4()（traveler/common/geo/attack.go:100），a4 仅在 NormalCounter==NormalHitNum-1（=4，即第 5 段 N5；normalHitNum=5）时 QueueCharTask(..., a4Hitmark[gender])（geo/asc.go:19-43）；a4Hitmark=[18(aether/空),20(lumine/荧)]（geo/attack.go:18）→ 相对 N5 攻击起手 S：荧/lumine S+20、空/aether S+18（不是命中触发；N1..N4 不触发）。ICDTagNone/ICDGroupDefault（icdIdx 64）、岩 25、hitsPerTrigger=1。编辑器只有一个「旅行者（岩）」：TL_ACTIONS attack 帧表与风主同为女/荧帧（hm N5=14、al 32/23/39/45/64），故 lumine 行按 anchorAction='attack' + anchorNormalIndex=5 只在 rec.ni===5 时排 S+20 effect；aether 行是男帧偏移 18，标 ownerlessApply='mirror' 只登记不排（避免同一次 N5 双计）。",
+      "src": "internal/characters/traveler/common/geo/asc.go:19-43, geo/attack.go:18,24,64-100, TL_ACTIONS attack ni=5 hm=[[14,14,4,0]], data/effect_elemental_application.json Frenzied Rockslide (A4) aethergeo first=18 / luminegeo first=20"
+    }
+  },
+  "unmapped": {
+    "lumineanemo|Slitting Wind (A1)|": {
+      "kind": "noStatus",
+      "alsoCovers": ["aetheranemo|Slitting Wind (A1)|"],
+      "rows": 2,
+      "why": "passive A1「裂空之风」：仅 NormalCounter==NormalHitNum-1（NormalCounter 0 基 =4，即 N5）时在 Attack() 起手末尾 QueueCharTask(a1Hitmark) 出伤（traveler/common/anemo/asc.go:13-41、attack.go:64-100）；无 AddStatus/状态段；first=19/21 以 N5 攻击起手为基准。v0.30 已由 ownerless 落地：本键覆盖 2 行 = aetheranemo(男帧 19)+lumineanemo(女帧 21)；编辑器「旅行者（风）」动作帧为女/荧（hm N5=14），lumine 行 effect 排 S+21，aether 行 mirror 只登记不排。",
+      "src": "internal/characters/traveler/common/anemo/asc.go:13-41, anemo/attack.go:18,24,64-100"
+    },
+    "luminegeo|Frenzied Rockslide (A4)|": {
+      "kind": "noStatus",
+      "alsoCovers": ["aethergeo|Frenzied Rockslide (A4)|"],
+      "rows": 2,
+      "why": "passive A4「岩崩」：仅 NormalCounter==NormalHitNum-1（=N5）时在 Attack() 起手末尾 QueueCharTask(a4Hitmark) 出伤（traveler/common/geo/asc.go:19-43、attack.go:64-100）；无 AddStatus/状态段；first=18/20 以 N5 攻击起手为基准。v0.30 已由 ownerless 落地：本键覆盖 2 行 = aethergeo(男帧 18)+luminegeo(女帧 20)；编辑器「旅行者（岩）」动作帧为女/荧（hm N5=14），lumine 行 effect 排 S+20，aether 行 mirror 只登记不排。",
+      "src": "internal/characters/traveler/common/geo/asc.go:19-43, geo/attack.go:18,24,64-100"
+    },
+    "kamisatoayaka|Soumetsu (Bloom)|": {
+      "kind": "noStatus",
+      "why": "Q 的 Bloom 是 Soumetsu 场（构造/领域）爆炸；ayaka/burst.go 只做伤害，不 AddStatus（TL_ACTIONS burst ef=[]）；first=404 以 Q 起手为基准。无宿主持有状态可挂；建议 extract 增加领域状态行，或引擎支持无状态 action_start 单跳（按动作起手排期）。",
+      "src": "internal/characters/kamisatoayaka/burst.go"
+    },
+    "kamisatoayaka|Soumetsu (Cutting)|": {
+      "kind": "noStatus",
+      "why": "Q 切割 DoT：action_start/burst tick 列表；ayaka/burst.go 不 AddStatus（burst ef=[]），无宿主持有状态可挂；同 Bloom 建议。",
+      "src": "internal/characters/kamisatoayaka/burst.go"
+    },
+    "klee|Jumpy Dumpty (Mine)|": {
+      "kind": "noStatus",
+      "why": "E 的蹦蹦炸弹地雷（构造物）爆炸：first=240 以 E 起手为基准；E 只加 a1-spark@+71（A1 砰砰礼物，非地雷宿主）→ 映射到 a1-spark 会让 240 变成 311（整体错位 +71）。无宿主状态；建议 extract 加地雷/构造锚点状态，或引擎对 action_start 单跳按动作起手排期。",
+      "src": "internal/characters/klee/skill.go, internal/characters/klee/asc.go"
+    },
+    "mona|Mirror Reflection of Doom (A1 Explode)|": {
+      "kind": "noStatus",
+      "why": "虚影（A1「虚实流动」冲刺残影）爆炸：tick_action=dash、ticks=[240,360,480,600]；mona dash ef=[]（无状态）。v0.30 复核后搁置（不近似为每次 dash 都触发）：源码是条件检查链——Dash() 在 dash+120 排 a1（mona/dash.go:51），a1 只有在仍处 DashState（asc.go:28-31）、在场且 15m 内有敌时才对每个幻影 +120 排爆炸并每 120f 重排检查（asc.go:33-68，即检查帧 dash+120/240/360/480 → 爆炸 240/360/480/600；中途取消 dash 只会炸已生成的幻影）。引擎 mona dash 动作 al=500（TL_ACTIONS 631，与 gcsim dashFrames InitAbilSlice(500) 一致）可判「仍在冲刺」，但静态 ownerless 偏移无法表达「检查帧仍 dashing 才排 +120 爆炸」的部分取消语义（需新 dash-state 条件检查事件）。另有 ICD 语义差：gcsim `ICDTagNone` 直接返回 1 不建计数器（pkg/target/icd.go:26-29），A1 4 次爆炸应全部附着；引擎把 ICDTagNone/ICDGroupDefault 建成 icdIdx 64（reset 150、序列 [1,0,0,…]），静态排期只会实附着 240/600。故保持待办，需「dash 条件检查链 + ICDTagNone 无 ICD 语义」后再落。",
+      "src": "internal/characters/mona/dash.go:40-60, internal/characters/mona/asc.go:26-68, pkg/target/icd.go:26-29, data/effect_hitmarks.json Mirror Reflection of Doom (A1 Explode) ticks [240,360,480,600]"
+    },
+    "mona|Mirror Reflection of Doom (Explode)|": {
+      "kind": "noStatus",
+      "why": "E 虚影爆炸：first=329 以 E 起手为基准（mona/skill.go:77 QueueAttack delay 0 + skillHitmarks[hold]+243 → tap 86+243=329 / hold 101+243=344）；E 只加 omen-debuff（tap +86 / hold +101）→ 映射会让 tap 错 +86、hold 错 +101。建议 extract 加虚影状态，或引擎按动作起手排 action_start 单跳。",
+      "src": "internal/characters/mona/skill.go:44,61-77"
+    },
+    "mona|Mirror Reflection of Doom (Tick)|": {
+      "kind": "noStatus",
+      "why": "E 虚影周期 tick：tap [86,145,204,263]（mona/skill.go:14 `skillHitmarks={86,101}`、:60-64 每 59f 到 <300）；hold E 实为 [101,160,219,278]。v0.30 已由 ownerless 落地（ownerless.offsetsByHold {0:tap,1:hold}；TL_HOLD 只有 tap/hold=1，任意 hold 均取 hold=1 → 最大档 shift=0；hold=2 raw 变体不参与选择）；本 unmapped 条目保留作源口径登记。",
+      "src": "internal/characters/mona/skill.go:13-14,38-66"
+    },
+    "venti|Wind's Grand Ode|": {
+      "kind": "noStatus",
+      "why": "Q 风场 DoT（观测 234 次）：venti/burst.go 只做伤害/吸附，不 AddStatus；数据全表无 venti 状态。无宿主持有状态可挂；建议 extract 加风场状态行，或引擎支持无状态 action_start tick。",
+      "src": "internal/characters/venti/burst.go"
+    },
+    "xinyan|Riff Revolution (DoT)|": {
+      "kind": "noStatus",
+      "why": "Q 灼热节拍 DoT：xinyan/burst.go 只做伤害，不 AddStatus（burst ef=[]；护盾来自 E）。无宿主持有状态可挂；同 venti 建议。",
+      "src": "internal/characters/xinyan/burst.go"
+    },
+    "yanfei|Blazing Eye (A4)|": {
+      "kind": "noStatus",
+      "why": "A4：重击暴击命中后追加 AoE 火伤（yanfei/asc.go:39-75 makeA4CB：`if !a.IsCrit { return }` 在 :51，且要求在场、done 只触发一次；仅 1 次观测 / 1 场景）；无状态；relative first=10 相对触发命中。v0.30 复核后搁置：触发前提是暴击判定（gcsim 的 Rand 暴击 RNG + 重击命中回调），引擎无暴击 RNG/暴击事件（也没有敌人/受击暴击模型），按概率当必然或假设必暴都属臆造；仍待「on-charge-crit」规则或暴击事件模型。",
+      "src": "internal/characters/yanfei/asc.go:39-75, data/effect_hitmarks.json Blazing Eye (A4) first=10"
+    },
+    "alhaitham|Chisel-Light Mirror: Projection Attack 1|mirrorCount": {
+      "kind": "unresolved",
+      "why": "alhaitham.go:16 mirrorCount 是 int 字段（镜子计数，非状态）；投影攻击 1/2/3 由普攻/重击/下落命中时按镜子数触发，无 AddStatus；owner_status_key='mirrorCount' 解析不到 TL_STATUS_KEYS。v0.30 复核后搁置：projectionAttack 是命中回调（alhaitham.go 内 `func projectionAttack(a info.AttackCB)`），要求 mirrorCount>0、在场、攻击 tag ∈ Normal/Extra/Plunge、目标可敌、并受 projectionICDKey（1.2s）与 A1 计数/镜子消耗（E/Q/下落）共同门控（attack.go:93、charge.go:48-49、plunge.go:108-109,148-149,200-201,231-232、alhaitham.go:16,49-75）；需镜子计数与命中回调模型，不是 action_start/普攻段可锚。保持 pending。",
+      "src": "internal/characters/alhaitham/alhaitham.go:16,49-75, attack.go:93, charge.go:48-49, plunge.go:108-109,148-149,200-201,231-232"
+    },
+    "alhaitham|Chisel-Light Mirror: Projection Attack 2|mirrorCount": {
+      "kind": "unresolved",
+      "why": "同 Projection Attack 1：mirrorCount 为 int 字段非状态；2 镜触发，无状态段可挂。",
+      "src": "internal/characters/alhaitham/alhaitham.go:16, attack.go, charge.go, plunge.go"
+    },
+    "alhaitham|Chisel-Light Mirror: Projection Attack 3|mirrorCount": {
+      "kind": "unresolved",
+      "why": "同 Projection Attack 1：mirrorCount 为 int 字段非状态；3 镜触发，无状态段可挂。",
+      "src": "internal/characters/alhaitham/alhaitham.go:16, attack.go, charge.go, plunge.go"
+    },
+    "chiori|Fluttering Hasode (Tamato)|skillDoll": {
+      "kind": "unresolved",
+      "why": "人偶（skillDoll）是 E 的构造/任务（chiori/skill.go:22-45）：tap 在 E+19、hold 在 E+34 spawn，首次攻击再 +36+5 → tick [41,257,473,689,905] 以人偶 spawn 为基准；E 添加的状态 chiori-seize-the-moment 在 +0、chiori-a1-window 在 +26/+42（均非 spawn 时点）→ 映射会把 5 个 tick 整体错 19/34f，且 480f 结束会截断。无 spawn 锚点状态；建议 extract 增加人偶状态，或引擎支持构造 spawn 锚点。",
+      "src": "internal/characters/chiori/skill.go:22-45,194"
+    },
+    "layla|Shooting Star|nightstars": {
+      "kind": "unresolved",
+      "why": "nightstars 是 shield.go:13,32,52-80 的 tag 计数（0..4），不是状态；护盾存在期间每 90f +1 星（tickNightStar，shield.go:190-210），Q 也 +1（burst.go:69），4 星后 shootingStars tag 置 1、+0.1s 起发射 4 发（shootStars，shield.go:74-100），on_trigger/first=71/hits=4 不是状态 tick。v0.30 复核后搁置：需 shield 存在 + nightstars tag 计数（0..4）+ 90f 星充能链 + shootingStars 发射链的合成状态模型，映射到护盾状态 Curtain of Slumber 会在 +71f 一次性 4 命中且不续发 → 错。保持 pending。",
+      "src": "internal/characters/layla/shield.go:13,32,52-100,190-210, internal/characters/layla/burst.go:69, skill.go:67,84"
+    }
+  }
+}

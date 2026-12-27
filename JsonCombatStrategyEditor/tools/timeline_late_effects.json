@@ -1,0 +1,742 @@
+{
+  "version": 2,
+  "source": "人工名单 = 已归档的历史施工文档 §3.1 + v0.21 全量 start>al 复核（batch 1–4，人工核对 gcsim 源码）；v0.22 起另有 effect_owners.csv 自动规则（见 auto 字段），人工条目作为 override 优先并保留。按 (gk,action,ni,rawstatuskey) 匹配，rows/starts 为人工条目对账预期（源清单 gcsim-extract/data/effect_artifacts.csv / EFFECT-ARTIFACTS.md）",
+  "batches": {
+    "1": "v0.20 首批 21 条目 / 39 行（已落地）",
+    "2": "v0.20 第二批周期/链式任务中在增益轴可见（非「其他」/非 offAxis）的组：gorou E、baizhu A4、yoimiya N2、citlali Q（4 条目 / 107 行）；v0.26/Q109 起 citlali Q 的 opal-fire-state 观测行改为规则驱动、从数据 ef 剔除（见 gen RULE_DRIVEN_EF_OMIT），本批剩 3 条目 / 106 行",
+    "3": "v0.21 全量 start>al 复核新发现：本动作自己排的世界任务且可见，但 v0.20 未纳入（gorou Q 场地、baizhu 护盾、faruzan Q、mona Q 破泡、emilie Q 重放、jahoda Q 治疗 tick、lyney 瞄准帽 gadget、yaoyao 月桂→A4 链、yanfei Q 续印、sethos 瞄准 A4 刷新；11 条目 / 126 行）",
+    "4": "v0.21 命名/分类并发修正后由「其他」/offAxis 变为可见的世界任务组（dmc-a1、shenhe-a1、chongyun-field、nahida-a1、cyno-a1；5 条目 / 137 行）。若命名任务最终回退为不可见，可按用户口径 3 从白名单移除（rows/starts 不变）"
+  },
+  "entries": [
+    {
+      "gk": "ineffa",
+      "action": "skill",
+      "ni": 0,
+      "key": "birgitta",
+      "rows": 3,
+      "starts": [
+        68
+      ],
+      "batch": 1,
+      "evidence": "ineffa/skill.go:40 QueueCharTask(summonBirgitta, 26+42); :53-55 AddStatus(birgittaKey,20*60)"
+    },
+    {
+      "gk": "amber",
+      "action": "skill",
+      "ni": 0,
+      "key": "2",
+      "rows": 3,
+      "starts": [
+        45,
+        46,
+        47
+      ],
+      "batch": 1,
+      "evidence": "amber/skill.go:11-13,24-29 bunnyLand+hold via Tasks.Add (skillStart=5, al=33+hold)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "skill",
+      "ni": 0,
+      "key": "2",
+      "rows": 3,
+      "starts": [
+        63
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/skill.go:13-15,24-31 Tasks.Add(newYueguiThrow, skillCDStart+yueguiThrowSpawn=15+48)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "skill",
+      "ni": 0,
+      "key": "5",
+      "rows": 2,
+      "starts": [
+        63
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/skill.go:13-15,24-31 Tasks.Add(newYueguiThrow, 15+48)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "skill",
+      "ni": 0,
+      "key": "3",
+      "rows": 1,
+      "starts": [
+        63
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/skill.go:13-15,24-31 Tasks.Add(newYueguiThrow, 15+48)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "burst",
+      "ni": 0,
+      "key": "2",
+      "rows": 1,
+      "starts": [
+        104
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/burst.go:51-55 Tasks.Add(newYueguiJump, 104/162/221)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "burst",
+      "ni": 0,
+      "key": "3",
+      "rows": 2,
+      "starts": [
+        104,
+        162
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/burst.go:51-55 Tasks.Add(newYueguiJump, 104/162/221)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "burst",
+      "ni": 0,
+      "key": "4",
+      "rows": 2,
+      "starts": [
+        162,
+        221
+      ],
+      "batch": 1,
+      "evidence": "yaoyao/burst.go:51-55 Tasks.Add(newYueguiJump, 104/162/221)"
+    },
+    {
+      "gk": "lyney",
+      "action": "aim",
+      "ni": 0,
+      "key": "lyney-grinmalkinhat",
+      "rows": 2,
+      "starts": [
+        113
+      ],
+      "batch": 1,
+      "evidence": "lyney/aimed.go:145-169 QueueCharTask(makeGrinMalkinHat, travel); grinmalkinhat.go:33 AddStatus"
+    },
+    {
+      "gk": "lyney",
+      "action": "aim",
+      "ni": 0,
+      "key": "3",
+      "rows": 1,
+      "starts": [
+        113
+      ],
+      "batch": 1,
+      "evidence": "lyney/aimed.go:145-169 QueueCharTask(makeGrinMalkinHat, travel); grinmalkinhat.go:33 AddStatus"
+    },
+    {
+      "gk": "kujousara",
+      "action": "aim",
+      "ni": 0,
+      "key": "sara-attack-buff",
+      "rows": 2,
+      "starts": [
+        151
+      ],
+      "batch": 1,
+      "evidence": "sara/aimed.go:139 attackBuff(ap, aimedA1Hitmark+travel+90+1); sara/skill.go:83-122 Tasks.Add applies ATK mod"
+    },
+    {
+      "gk": "raidenshogun",
+      "action": "skill",
+      "ni": 0,
+      "key": "raiden-e",
+      "rows": 3,
+      "starts": [
+        66
+      ],
+      "batch": 1,
+      "evidence": "raiden/skill.go:54-73 Tasks.Add(AddAttackMod(skillKey,1500), 6+60=66)"
+    },
+    {
+      "gk": "lumineelectro",
+      "action": "skill",
+      "ni": 0,
+      "key": "abundance-amulet",
+      "rows": 3,
+      "starts": [
+        107
+      ],
+      "batch": 1,
+      "evidence": "traveler/common/electro/skill.go:71-77,113-117 Tasks.Add(collectAmulets, max(amulet_delay,107)); :143-195 applies ER mod"
+    },
+    {
+      "gk": "navia",
+      "action": "burst",
+      "ni": 0,
+      "key": "navia-artillery",
+      "rows": 1,
+      "starts": [
+        154
+      ],
+      "batch": 1,
+      "evidence": "navia/burst.go:16-19,58-90 QueueCharTask(AddStatus(burstKey,burstDuration), burstDelay=154)"
+    },
+    {
+      "gk": "neuvillette",
+      "action": "burst",
+      "ni": 0,
+      "key": "7",
+      "rows": 1,
+      "starts": [
+        154
+      ],
+      "batch": 1,
+      "evidence": "neuvillette/burst.go:18,67-137 burstHitmarks={95,135,154}; 3rd hit QueueCharTask spawns droplet at 154"
+    },
+    {
+      "gk": "odette",
+      "action": "burst",
+      "ni": 0,
+      "key": "odette-snow-swans-dream",
+      "rows": 1,
+      "starts": [
+        144
+      ],
+      "batch": 1,
+      "evidence": "odette/burst.go:17 finalHitmark=112+16+12+4=144; :75-90 QueueCharTask(addSwansDreamBuff)"
+    },
+    {
+      "gk": "ororon",
+      "action": "skill",
+      "ni": 0,
+      "key": "ororon-a4",
+      "rows": 3,
+      "starts": [
+        41
+      ],
+      "batch": 1,
+      "evidence": "ororon/asc.go:202-212 makeA4cb AddStatus(a4Key,15*60); ororon/skill.go:57 QueueAttack attaches cb"
+    },
+    {
+      "gk": "alyosha",
+      "action": "burst",
+      "ni": 0,
+      "key": "alyosha-hunters-precision",
+      "rows": 1,
+      "starts": [
+        124
+      ],
+      "batch": 1,
+      "evidence": "alyosha/burst.go:17-18,35,91-97 + skill.go:173-188 (hit then +6f AddStatus)"
+    },
+    {
+      "gk": "aino",
+      "action": "burst",
+      "ni": 0,
+      "key": "aino-q",
+      "rows": 1,
+      "starts": [
+        123
+      ],
+      "batch": 1,
+      "evidence": "aino/burst.go:15,67 QueueCharTask(AddStatus(burstKey,14*60), burstStart=123)"
+    },
+    {
+      "gk": "tartaglia",
+      "action": "aim",
+      "ni": 0,
+      "key": "riptide",
+      "rows": 2,
+      "starts": [
+        96
+      ],
+      "batch": 1,
+      "evidence": "tartaglia/aimed.go:81-96 QueueAttack(..., aimedHitmarks+travel, aimedApplyRiptide); riptide.go:40-54 AddStatus"
+    },
+    {
+      "gk": "tartaglia",
+      "action": "burst",
+      "ni": 0,
+      "key": "riptide",
+      "rows": 1,
+      "starts": [
+        70
+      ],
+      "batch": 1,
+      "evidence": "tartaglia/burst.go:73-78 rangedBurstApplyRiptide (hit cb); riptide.go:46"
+    },
+    {
+      "gk": "gorou",
+      "action": "skill",
+      "ni": 0,
+      "key": "gorou-e-defbuff",
+      "rows": 99,
+      "starts": [
+        51,
+        69,
+        87,
+        105,
+        123,
+        141,
+        159,
+        177,
+        195,
+        213,
+        231,
+        249,
+        267,
+        285,
+        303,
+        321,
+        339,
+        357,
+        375,
+        393,
+        411,
+        429,
+        447,
+        465,
+        483,
+        501,
+        519,
+        537,
+        555,
+        573,
+        591,
+        609,
+        627
+      ],
+      "batch": 2,
+      "evidence": "gorou/skill.go:40-72 命中后 Tasks.Add(gorouSkillBuffField,17)；:97-128 每 18f 用 AddStatMod(defenseBuffKey,120) 刷新"
+    },
+    {
+      "gk": "gorou",
+      "action": "burst",
+      "ni": 0,
+      "key": "gorou-e-defbuff",
+      "rows": 29,
+      "starts": [
+        66,
+        84,
+        102,
+        120,
+        138,
+        156,
+        174,
+        192,
+        210,
+        228,
+        246,
+        264,
+        282,
+        300,
+        318,
+        336,
+        354,
+        372,
+        390,
+        408,
+        426,
+        444,
+        462,
+        480,
+        498,
+        516,
+        534,
+        552,
+        570
+      ],
+      "batch": 3,
+      "evidence": "gorou/burst.go:51-52 Q 初始命中后同样 Tasks.Add(gorouSkillBuffField,17)；与 E 共用 :97-128 的每 18f 刷新 tick（Q 场地也提供该 DEF buff）"
+    },
+    {
+      "gk": "baizhu",
+      "action": "burst",
+      "ni": 0,
+      "key": "baizhu-a4",
+      "rows": 6,
+      "starts": [
+        223,
+        369,
+        515,
+        661,
+        807,
+        959
+      ],
+      "batch": 2,
+      "evidence": "baizhu/burst.go:41-46 每 146f Tasks.Add(summonSeamlessShieldHealing, 223/369/515/661/807/953 附近)；:73-83 治疗内调 c.a4()；asc.go:55-60 AddReactBonusMod(baizhu-a4,360)"
+    },
+    {
+      "gk": "baizhu",
+      "action": "burst",
+      "ni": 0,
+      "key": "Baizhu Seamless shield",
+      "rows": 5,
+      "starts": [
+        223,
+        369,
+        515,
+        661,
+        807
+      ],
+      "batch": 3,
+      "evidence": "baizhu/burst.go:41-46 刷新护盾 Tasks.Add(summonSeamlessShield, 223/369/515/661/807)；:63-71 newShield(shieldamt,152)"
+    },
+    {
+      "gk": "faruzan",
+      "action": "burst",
+      "ni": 0,
+      "key": "faruzan-q-dmg-bonus",
+      "rows": 4,
+      "starts": [
+        282,
+        521,
+        760,
+        788
+      ],
+      "batch": 3,
+      "evidence": "faruzan/burst.go:110-117 每 239f Tasks.Add(buffFunc, 43+i)（43,282,521,760,788）；:129-142 AddStatMod(faruzan-q-dmg-bonus,240)"
+    },
+    {
+      "gk": "mona",
+      "action": "burst",
+      "ni": 0,
+      "key": "omen-debuff",
+      "rows": 1,
+      "starts": [
+        587
+      ],
+      "batch": 3,
+      "evidence": "mona/burst.go:65-77 QueueAttack 0 伤破泡 at burstHitmark+480=587；:160 破泡回调 triggerBubbleBurst → AddStatus(omenKey)"
+    },
+    {
+      "gk": "emilie",
+      "action": "burst",
+      "ni": 0,
+      "key": "lumidouce-case",
+      "rows": 1,
+      "starts": [
+        306
+      ],
+      "batch": 3,
+      "evidence": "emilie/burst.go:57-59 QueueCharTask(spawnLumidouceCase, burstResetLumidouce=306)；lumidouce.go:31-48 AddStatus(lumidouce-case)"
+    },
+    {
+      "gk": "jahoda",
+      "action": "burst",
+      "ni": 0,
+      "key": "jahoda-a4",
+      "rows": 8,
+      "starts": [
+        99,
+        186,
+        273,
+        360,
+        447,
+        534,
+        621,
+        708
+      ],
+      "batch": 3,
+      "evidence": "jahoda/burst.go:81-117 QueueCharTask(firsHealTickDelay=12) 内循环 Tasks.Add(i=12,99,186,…)；:88-89 每次治疗调 c.a4()；asc.go:87-98 AddStatMod(jahoda-a4,360)"
+    },
+    {
+      "gk": "lyney",
+      "action": "aim",
+      "ni": 0,
+      "key": "2",
+      "rows": 2,
+      "starts": [
+        113
+      ],
+      "batch": 3,
+      "evidence": "lyney/aimed.go:145-169 aimedPropRelease=103 + travel(10) QueueCharTask(makeGrinMalkinHat)；grinmalkinhat.go:23-33 生成 gadget(lyney::2) 并 AddStatus(grinmalkinhat)"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "skill",
+      "ni": 0,
+      "key": "yaoyao-a4",
+      "rows": 50,
+      "starts": [
+        57,
+        87,
+        88,
+        90,
+        105,
+        117,
+        147,
+        148,
+        150,
+        165,
+        177,
+        225,
+        237,
+        285,
+        297,
+        345,
+        357,
+        405,
+        417,
+        465,
+        477,
+        525,
+        585,
+        645
+      ],
+      "batch": 3,
+      "evidence": "yaoyao/skill.go:28-31 Tasks.Add(newYueguiThrow,15+48=63)；yuegui.go:122-153 每 60f throw→QueueCharTask→heal；radish.go:5-20 radishHeal → AddStatus(yaoyao-a4,300)（召唤物链）"
+    },
+    {
+      "gk": "yaoyao",
+      "action": "burst",
+      "ni": 0,
+      "key": "yaoyao-a4",
+      "rows": 10,
+      "starts": [
+        117,
+        146,
+        204,
+        206,
+        263,
+        264,
+        266,
+        323,
+        324,
+        326
+      ],
+      "batch": 3,
+      "evidence": "yaoyao/burst.go:51-53 Tasks.Add(newYueguiJump,104/162/221)；yuegui.go:122-153 throw→heal 链同 skill；radish.go:5-20 AddStatus(yaoyao-a4,300)"
+    },
+    {
+      "gk": "yanfei",
+      "action": "burst",
+      "ni": 0,
+      "key": "yanfei-seal",
+      "rows": 15,
+      "starts": [
+        60,
+        120,
+        180,
+        240,
+        300,
+        360,
+        420,
+        480,
+        540,
+        600,
+        660,
+        720,
+        780,
+        840,
+        900
+      ],
+      "batch": 3,
+      "evidence": "yanfei/burst.go:85 Tasks.Add(burstAddSealHook,60)；:101-115 每 60f AddStatus(yanfei-seal,600)"
+    },
+    {
+      "gk": "yoimiya",
+      "action": "attack",
+      "ni": 2,
+      "key": "yoimiya-a1",
+      "rows": 1,
+      "starts": [
+        27
+      ],
+      "batch": 2,
+      "evidence": "yoimiya/attack.go:56,63-77 QueueAttack 挂 makeA1CB；asc.go:15-46 命中回调 AddStatMod(yoimiya-a1,180)（N2 最后一击 17+travel10=27 > al26）"
+    },
+    {
+      "gk": "sethos",
+      "action": "aim",
+      "ni": 0,
+      "key": "sethos-a4",
+      "rows": 1,
+      "starts": [
+        937
+      ],
+      "batch": 3,
+      "evidence": "sethos/aimed.go:176-184 蓄力箭 QueueAttack 命中回调 makeA4cb→asc.go:69 startA4Icd；asc.go:79-85 QueueCharTask(c.a4,+900)→asc.go:41-48 AddStatus(sethos-a4,-1)（37+900=937 > al38）"
+    },
+    {
+      "gk": "luminedendro",
+      "action": "burst",
+      "ni": 0,
+      "key": "dmc-a1",
+      "rows": 39,
+      "starts": [
+        72,
+        90,
+        108,
+        126,
+        144,
+        162,
+        180,
+        198,
+        216,
+        234,
+        252,
+        270,
+        288,
+        306,
+        324,
+        342,
+        360,
+        378,
+        396,
+        414,
+        432,
+        450,
+        468,
+        486,
+        504,
+        522,
+        540,
+        558,
+        576,
+        594,
+        612,
+        630,
+        648,
+        666,
+        684,
+        702,
+        720,
+        738,
+        756
+      ],
+      "batch": 4,
+      "evidence": "traveler/common/dendro/burst.go:34-54 leaLotusAppear=54 后按 0.3s 队列 a1Buff；asc.go:30-51 Tasks.Add(...,delay)→AddStatMod(dmc-a1,60)"
+    },
+    {
+      "gk": "shenhe",
+      "action": "burst",
+      "ni": 0,
+      "key": "shenhe-a1",
+      "rows": 37,
+      "starts": [
+        101,
+        119,
+        137,
+        155,
+        173,
+        191,
+        209,
+        227,
+        245,
+        263,
+        281,
+        299,
+        317,
+        335,
+        353,
+        371,
+        389,
+        407,
+        425,
+        443,
+        461,
+        479,
+        497,
+        515,
+        533,
+        551,
+        569,
+        587,
+        605,
+        623,
+        641,
+        659,
+        677,
+        695,
+        713,
+        731,
+        749
+      ],
+      "batch": 4,
+      "evidence": "shenhe/burst.go:90-125 每 18f Tasks.Add(47,65,…)→:99-105 AddStatMod(shenhe-a1,36)"
+    },
+    {
+      "gk": "chongyun",
+      "action": "skill",
+      "ni": 0,
+      "key": "chongyun-field",
+      "rows": 30,
+      "starts": [
+        96,
+        156,
+        216,
+        276,
+        336,
+        396,
+        456,
+        516,
+        576,
+        636
+      ],
+      "batch": 4,
+      "evidence": "chongyun/skill.go:75-88 每 60f Tasks.Add(i+skillHitmark=36)；:128-172 infuse→AddStatMod(chongyun-field,dur)"
+    },
+    {
+      "gk": "nahida",
+      "action": "burst",
+      "ni": 0,
+      "key": "nahida-a1",
+      "rows": 29,
+      "starts": [
+        126,
+        156,
+        186,
+        216,
+        246,
+        276,
+        306,
+        336,
+        366,
+        396,
+        426,
+        456,
+        486,
+        516,
+        546,
+        576,
+        606,
+        636,
+        666,
+        696,
+        726,
+        756,
+        786,
+        816,
+        846,
+        876,
+        906,
+        936,
+        966
+      ],
+      "batch": 4,
+      "evidence": "nahida/burst.go:33-72 Tasks.Add(66) 内每 30f 队列；:50-62 场地 tick→applyA1→AddStatMod(nahida-a1)"
+    },
+    {
+      "gk": "cyno",
+      "action": "burst",
+      "ni": 0,
+      "key": "cyno-a1",
+      "rows": 2,
+      "starts": [
+        328,
+        562
+      ],
+      "batch": 4,
+      "evidence": "cyno/burst.go:41 a1OnBurst；asc.go:36-42 QueueCharTask(a1,328)→:23-34 AddStatus(cyno-a1,84) 并每 234f 自续"
+    }
+  ],
+  "auto": {
+    "version": "v3.4 / 2026-12-11",
+    "source": "gcsim-extract/data/effect_owners.csv（3490 行，每行带源码 owner/relation；与 effect_owner_audit.csv 183 组人工对账一致 178/183，差异 5 组均为 conditional）",
+    "worldRule": "relation=world && delayed=1（start_delay > animation_length）&& kind!=icd → 该行 (gk, action, normal_index, raw status key) 的 start_delay 加入自动 late 集合（行级 starts 精确匹配）",
+    "conditionalRule": "relation=conditional && delayed → 若前置状态（effect_owners.preconditions 的 requires 文本）能在 TL_STATUSES 找到，则同样标 late 并写 TL_ACTIONS[].efp 前提；否则不标（宁缺毋滥）",
+    "artifactRule": "relation=artifact → 不标 late（保持 D18 取消口径）",
+    "priority": "人工 entries 优先；人工条目若在 effect_owners 无同组（旅行者 dmc-a1 / amber::2 / yaoyao::N 等镜像/数字键）仍按人工标记；人工与 owners 冲突时尊重人工并在 TL_META.stats.late.overrideConflicts 列出",
+    "note": "自动规则不改变 T20/offAxis 语义：offAxis 行照常标 late（引擎施加、轴不显示）；命座差分 effects 整表替换仍只按人工名单；统计与对账见 TL_META.stats.late 与 tools/check_timeline_data.mjs"
+  }
+}

@@ -1,9 +1,10 @@
 // 端到端验收：node tools/test_acceptance.mjs
-// 用工作区里实测可用的《公式化锄地（已修复）.json》跑完整链路，并逐项断言与 BetterGI 源码语义一致。
+// 主样例：examples/编辑测试（仅作示例）.json（72 条动作，编号与条件已合规，覆盖旅行者/奇偶/多角色/更多触发条件）；
+// 旧编号样例：examples/火芙万茜.json（触发「调整编号后导入」、类型顺延与条件里 index 数字引用改写）。
+// 逐项断言与 BetterGI 源码语义一致。
 import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
-import { readSources, findSampleJson, workspaceRoot } from './build.mjs';
+import { readSources, findSampleJson } from './build.mjs';
 import { createDom } from './dom.mjs';
 
 const dom = createDom();
@@ -35,26 +36,90 @@ async function runChecks() {
   }
 }
 
-const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
+const STATIC_IDS = ['tabs', 'hdrStatus', 'hdrIssues', 'btnIssues', 'paneInfo', 'paneActions', 'panePreview', 'paneTimeline', 'side', 'footInfo', 'modal', 'modalTitle', 'modalBody', 'modalFoot'];
 for (const id of STATIC_IDS) dom.document.mount(dom.document.getElementById(id));
 dom.window.dispatch('DOMContentLoaded');
 const $ = dom.window.$;
 
 /* ============ 1. 导入真实策略 ============ */
 const sampleText = fs.readFileSync(findSampleJson(), 'utf8');
+const sampleName = '编辑测试（仅作示例）';
+const fireText = fs.readFileSync(findSampleJson('火芙万茜.json'), 'utf8');
 let importPlan = null;
 
-check('导入：真实示例策略能被接受（非语法/结构错误）', async () => {
-  g('doImportFromText')(sampleText, '公式化锄地（已修复）.json');
+check('动作轴预览页：切页渲染不抛异常', () => {
+  // 冒烟：新页签能切过去并渲染出页面骨架（未选队伍时是空状态），不影响其它页面
+  const before = g('state').ui.tab;
+  g('setTab')('timeline');
+  const pane = $('paneTimeline');
+  assert(pane, '缺少 #paneTimeline 面板');
+  assert(pane.innerHTML.includes('战斗时间轴预览'), '动作轴预览页没有渲染出时间轴区域');
+  assert(pane.innerHTML.includes('时间轴模拟设置'), '动作轴预览页缺少模拟设置表单');
+  g('setTab')(before || 'info');
+  return 'ok';
+});
+
+check('导入：主样例《编辑测试（仅作示例）》编号/条件全部合规，弹窗直接给「导入」', async () => {
+  g('doImportFromText')(sampleText, sampleName + '.json');
   assert($('modalTitle').innerHTML.includes('导入前检查'), '未弹出导入前检查：' + $('modalTitle').innerHTML);
   const body = $('modalBody').innerHTML;
-  assert(body.includes('index 编号不符合'), '未识别出编号问题');
-  assert(body.includes('共 28 条动作'), '动作数识别错误');
+  assert(body.includes('共 72 条动作'), '动作数识别错误：' + body.replace(/<[^>]+>/g, '').slice(0, 120));
+  assert(body.includes('编号与条件格式全部符合规则'), '主样例本应无需处理问题');
+  assert(!body.includes('index 编号不符合'), '主样例不应出现编号问题');
+  const btn = $('modalFoot').children.find(b => b.textContent.trim() === '导入');
+  assert(btn, '缺少「导入」按钮（主样例不该出现「调整编号后导入」）');
+  btn.click();
+  await tick(); await tick();
+  const acts = g('state').strategy.actions;
+  assert(acts.length === 72, '导入后动作数应为 72，实际 ' + acts.length);
+  return `导入 ${acts.length} 条动作，信息 name=${g('state').strategy.info.name}`;
+});
+
+check('导入：info 各字段、config 与 preActions 均按原样保留', () => {
+  const info = g('state').strategy.info;
+  assert(info.name === '编辑测试（仅作示例）', 'name 丢失：' + info.name);
+  assert(info.author === 'jinguayenengfei', 'author 丢失：' + info.author);
+  assert(info.version === 'v0.2', 'version 丢失：' + info.version);
+  assert(info.description.startsWith('测试编辑器功能用策略'), 'description 丢失');
+  assert(JSON.stringify(info.config) === '{}', 'config 应为空对象');
+  assert((info.preActions || []).length === 0, 'preActions 应为空数组');
+  return `${info.name} / ${info.author} / ${info.version} / description ${info.description.length} 字`;
+});
+
+check('导入：主样例 72 条动作编号原样保留（无需重排，类型 0 仍为 1 位）', () => {
+  const acts = g('state').strategy.actions;
+  const byName = (n) => acts.find(a => a.name === n);
+  // 元素号：1 冰 / 2 火 / 3 水 / 4 雷 / 5 风 / 6 岩 / 7 草
+  const cases = [
+    ['兜底战斗检查循环', 1],   // 类型 0 只有 1 位
+    ['莱依拉-开盾', 11111],    // 开盾 · 冰(1) · 莱依拉(11) · 第 1 条
+    ['茜特菈莉-开盾', 11161],  // 开盾 · 冰(1) · 茜特菈莉(16) · 第 1 条
+    ['芙宁娜-e', 33111],       // 后台输出 · 水(3) · 芙宁娜(11) · 第 1 条
+    ['芙宁娜-q', 73111],       // 回血或低收益 · 水(3) · 芙宁娜(11) · 第 1 条
+    ['丝柯克-重击', 61183],    // 前台长轴输出 · 水(3) · 丝柯克(18) · 第 3 条
+    ['哥伦比娅-普攻', 83162],  // 纯挂元素普攻 · 水(3) · 哥伦比娅(16) · 第 2 条
+    ['等待', 90001],           // 兜底普攻/等待
+  ];
+  for (const [n, expect] of cases) {
+    const a = byName(n);
+    assert(a, `找不到动作「${n}」`);
+    assert(a.index === expect, `「${n}」index 应为 ${expect}，实际 ${a.index}`);
+  }
+  assert(byName('兜底战斗检查循环').character === '', '类型 0 动作的 character 应为空');
+  return cases.map(([n, i]) => `${n}=${i}`).join('，');
+});
+
+check('导入：旧编号样例《火芙万茜》触发重排，index 按类型/元素/角色重新分配并顺延', async () => {
+  g('doImportFromText')(fireText, '火芙万茜.json');
+  assert($('modalTitle').innerHTML.includes('导入前检查'), '未弹出导入前检查：' + $('modalTitle').innerHTML);
+  const body = $('modalBody').innerHTML;
+  assert(body.includes('共 16 条动作'), '动作数识别错误');
+  assert(body.includes('index 编号不符合'), '未识别出旧编号问题');
   const btn = $('modalFoot').children.find(b => b.textContent.includes('调整编号后导入'));
   assert(btn, '缺少「调整编号后导入」按钮');
   btn.click();
   await tick(); await tick();
-  // 示例策略里有尾数不为 0 的 priority（爱可菲q 的 43），需要先确认修正
+  // 火芙万茜没有 priority 尾数问题，正常不会弹第二步；防御性处理一下
   if ($('modalTitle').innerHTML.includes('priority 需要修正')) {
     const fix = $('modalFoot').children.find(b => b.textContent.includes('修正后导入'));
     assert(fix, '缺少「修正后导入」按钮');
@@ -62,55 +127,82 @@ check('导入：真实示例策略能被接受（非语法/结构错误）', asy
     await tick(); await tick();
   }
   const acts = g('state').strategy.actions;
-  assert(acts.length === 28, '导入后动作数应为 28，实际 ' + acts.length);
-  return `导入 ${acts.length} 条动作，信息 name=${g('state').strategy.info.name}`;
-});
-
-check('导入：info 三个字段与 config 均按原样保留', () => {
-  const info = g('state').strategy.info;
-  assert(info.name === '公式化锄地', 'name 丢失');
-  assert(info.author === 'mno', 'author 丢失');
-  assert(info.description.startsWith('配队公式'), 'description 丢失');
-  assert(JSON.stringify(info.config) === '{}', 'config 应为空对象');
-  return `${info.name} / ${info.author} / description ${info.description.length} 字`;
-});
-
-check('导入：编号按规则重排，类型 0 仍为 1 位', () => {
-  const acts = g('state').strategy.actions;
+  assert(acts.length === 16, '导入后动作数应为 16，实际 ' + acts.length);
   const byName = (n) => acts.find(a => a.name === n);
-  // 元素号：1 冰 / 2 火 / 3 水 / 4 雷 / 5 风 / 6 岩 / 7 草
   const cases = [
-    ['检查战斗结束', 1],
-    ['奶奶开盾', 11161],       // 茜特菈莉 = 冰(1) · 16 → 1 1 16 1
-    ['芙芙e', 43111],          // 芙宁娜 = 水(3) · 11 → 4 3 11 1
-    ['木偶喷冰4秒', 81201],    // 桑多涅 = 冰(1) · 20，charge 推定类型 8 → 8 1 20 1
-    ['等待', 90001],
+    ['标记-火神q就绪', 1],          // 类型 0 原样保留
+    ['奶奶-E', 11161],             // 开盾 · 冰 · 茜特菈莉 · 1
+    ['芙芙-E', 43111],             // 辅助 · 水 · 芙宁娜 · 1
+    ['玛薇卡-E', 42161],           // 辅助 · 火 · 玛薇卡 · 1
+    ['火神-Q', 52161],             // 爆发 · 火 · 玛薇卡 · 1
+    ['奶奶-Q', 51161],             // 爆发 · 冰 · 茜特菈莉 · 1
+    ['芙宁娜-Q', 53111],           // 爆发 · 水 · 芙宁娜 · 1
+    ['万叶-中E', 45051],           // 辅助 · 风 · 万叶 · 1
+    ['万叶-Q', 55051],             // 爆发 · 风 · 万叶 · 1
+    ['等待-万叶', 95051],          // 兜底 · 风 · 万叶 · 1
+    ['等待-芙宁娜', 93111],        // 兜底 · 水 · 芙宁娜 · 1
+    ['等待-奶奶兜底', 91161],      // 兜底 · 冰 · 茜特菈莉 · 1
+    ['循环检查战斗结束', 90001],   // 类型顺延：战斗检查与标记已满 → 兜底普攻/等待
+    ['火神-Q后2次3重闪', 92161],   // 类型顺延：战斗检查与标记已满 → 兜底普攻/等待
   ];
   for (const [n, expect] of cases) {
     const a = byName(n);
     assert(a, `找不到动作「${n}」`);
     assert(a.index === expect, `「${n}」index 应为 ${expect}，实际 ${a.index}`);
   }
-  // 类型 0 只用于当前角色
-  assert(byName('检查战斗结束').character === '', '类型 0 动作的 character 应为空');
   return cases.map(([n, i]) => `${n}=${i}`).join('，');
 });
 
-check('导入：条件里的 index 引用随重排同步改写', () => {
+check('导入：重排时条件里的 index 数字引用随新编号同步改写', () => {
   const acts = g('state').strategy.actions;
-  const akf = acts.find(a => a.name === '爱可菲q');
-  const furinaQ = acts.find(a => a.name === '芙芙q');
-  assert(akf.conditionText.includes(String(furinaQ.index)), `引用未改写：${akf.conditionText}`);
-  const woody = acts.find(a => a.name === '木偶喷冰4秒');
-  const woodyE = acts.find(a => a.name === '木偶e');
-  assert(woody.conditionText.includes(String(woodyE.index)), `引用未改写：${woody.conditionText}`);
-  return `爱可菲q：${akf.conditionText}`;
+  const byName = (n) => acts.find(a => a.name === n);
+  const wan = byName('标记-万叶低血量');
+  // 旧写法 since(104)/since(999)/since(105)/since(102) → 新编号
+  for (const ref of ['since(45051)', 'since(95051)', 'since(55051)', 'since(51161)']) {
+    assert(wan.conditionText.includes(ref), `引用未改写为 ${ref}：${wan.conditionText}`);
+  }
+  for (const old of ['since(104)', 'since(999)', 'since(105)', 'since(102)']) {
+    assert(!wan.conditionText.includes(old), `旧引用 ${old} 未改写：${wan.conditionText}`);
+  }
+  const fu = byName('标记-芙芙低血量');
+  for (const ref of ['since(43111)', 'since(53111)', 'since(93111)']) {
+    assert(fu.conditionText.includes(ref), `引用未改写为 ${ref}：${fu.conditionText}`);
+  }
+  const huo = byName('火神-Q');
+  assert(huo.conditionText.includes('since(51161)'), '火神-Q 里对奶奶-Q 的引用未改写：' + huo.conditionText);
+  const ye = byName('万叶-中E');
+  assert(ye.conditionText.includes('since(55051)'), '万叶-中E 里对万叶-Q 的引用未改写：' + ye.conditionText);
+  const huo2 = byName('火神-Q后2次3重闪');
+  assert(huo2.conditionText.includes('since(52161)'), '火神-Q后2次3重闪 里对火神-Q 的引用未改写：' + huo2.conditionText);
+  return `标记-万叶低血量：${wan.conditionText}`;
 });
 
-check('导入后校验：0 错误（可导出）', () => {
+check('导入后校验：主样例 0 错误（可导出）', () => {
+  restoreSample();
   const v = g('validateStrategy')();
   assert(v.errors.length === 0, '仍有错误：' + v.errors.map(e => e.text).slice(0, 3).join(' | '));
   return `错误 0，警告 ${v.warnings.length}`;
+});
+
+check('导入：主样例的额外触发条件（morePriorities）逐条保留，导出后数量与数值不变', () => {
+  restoreSample();
+  const raw = JSON.parse(sampleText);
+  const sumMp = (list) => list.reduce((s, a) => s + ((a.morePriorities || []).length), 0);
+  const expect = sumMp(raw.actions);
+  const acts = g('state').strategy.actions;
+  const got = sumMp(acts);
+  assert(got === expect, `导入后额外触发条件条数应为 ${expect}，实际 ${got}`);
+  const exported = g('buildJson')();
+  assert(sumMp(exported.actions) === expect, '导出后额外触发条件条数变了');
+  // 抽查两条带多个额外条件的动作
+  const xwl = acts.find(a => a.name === '夏沃蕾-e');
+  assert(xwl && xwl.morePriorities.length === 2, '夏沃蕾-e 的额外触发条件应为 2 条');
+  assert([18000, 33000].every(p => xwl.morePriorities.some(mp => mp.priority === p)),
+    '夏沃蕾-e 的额外条件 priority 不对：' + JSON.stringify(xwl.morePriorities.map(mp => mp.priority)));
+  const skk = acts.find(a => a.name === '丝柯克-常规q');
+  assert(skk && skk.morePriorities.length === 1 && skk.morePriorities[0].priority === 10000,
+    '丝柯克-常规q 的额外条件应保留 priority=10000');
+  return `${expect} 条额外触发条件全部保留（夏沃蕾-e 2 条、丝柯克-常规q 1 条）`;
 });
 
 /* ============ 2. 编辑动作 ============ */
@@ -129,7 +221,7 @@ check('编辑：必要/排除队友与自动排除拼进所有 expression', () =
   a.conditionText = 'e-ready';
   a.teammates.include = ['枫原万叶'];
   a.teammates.exclude = ['钟离'];
-  const other = acts.find(x => x.name === '芙芙e');
+  const other = acts.find(x => x.name === '芙宁娜-e');
   other.teammates.include = ['玛薇卡'];
   a.teammates.autoExclude = [other.id];
   a.morePriorities.push({ id: 'mp', text: 'low-hp', priority: 10000, cmp: 'before', scope: { type: 1, element: '', character: '' }, manualPriority: false });
@@ -166,19 +258,20 @@ check('编辑：切换动作类型与容量上限提示', () => {
   const acts = g('state').strategy.actions;
   const a = acts.find(x => x.name === '芙宁娜-开盾');
   const before = a.slot;
-  const r = g('changeActionType')(a.id, 4);
+  // 芙宁娜在样例里已有「后台输出」33111，转入类型 3 应重新分配到尾数 2
+  const r = g('changeActionType')(a.id, 3);
   assert(r.ok, r.error);
   const pi = g('parseIndex')(a.index);
-  assert(pi.ok && pi.type === 4, '切换后 index 的类型位应为 4，实际 ' + a.index);
+  assert(pi.ok && pi.type === 3, '切换后 index 的类型位应为 3，实际 ' + a.index);
   assert(pi.code === 3 && pi.seq === 11, '切换后元素/角色位应保持水/芙宁娜，实际 ' + a.index);
-  assert(pi.slot !== before || a.slot !== before, '切换类型后应重新分配尾数');
+  assert(pi.slot !== before && pi.slot === 2, '切换类型后应重新分配尾数（应为 2），实际 ' + a.index);
   // 填满开盾类型后再转入应失败并给出原因
   for (let i = 0; i < 9; i++) g('addAction')('芙宁娜', 1, { name: '盾' + i });
   const r2 = g('changeActionType')(a.id, 1);
   assert(!r2.ok, '开盾类型已满时不应允许转入');
   assert(r2.error.includes('上限'), '错误信息应说明上限：' + r2.error);
-  g('changeActionType')(a.id, 4);
-  return `切换为类型 4 → index=${a.index}；满员时拒绝转入：${r2.error.slice(0, 26)}…`;
+  g('changeActionType')(a.id, 3);
+  return `切换为类型 3 → index=${a.index}；满员时拒绝转入：${r2.error.slice(0, 26)}…`;
 });
 
 check('编辑：指令串校验能识别非法写法', () => {
@@ -215,7 +308,8 @@ check('导出：结构、字段顺序与 index 升序', () => {
   if (v.errors.length) throw new Error('校验未通过：' + v.errors.map(e => e.text).slice(0, 3).join(' | '));
   exported = g('buildJson')();
   const keys = Object.keys(exported.info);
-  assert(keys.join(',') === 'name,author,description,config,preActions', 'info 字段顺序不对：' + keys.join(','));
+  assert(keys.join(',') === 'name,author,version,description,config,preActions',
+    'info 字段顺序不对（主样例带 version v0.2）：' + keys.join(','));
   assert(exported.info.config && typeof exported.info.config === 'object', 'config 必须是对象');
   const idx = exported.actions.map(a => a.index);
   const sorted = [...idx].sort((a, b) => a - b);
@@ -353,7 +447,7 @@ check('界面：模拟队伍过滤影响预览与角色栏筛选', () => {
   g('state').ui.team = ['芙宁娜', '枫原万叶', '纳西妲', '茜特菈莉'];
   const list = g('expandPriorities')(g('state').strategy.actions, g('state').ui.team);
   const names = [...new Set(list.map(x => x.name))];
-  assert(!names.includes('尼可开盾'), '队伍外的动作应被剔除');
+  assert(!names.includes('尼可-开盾'), '队伍外的动作应被剔除');
   for (let i = 1; i < list.length; i++) assert(list[i].priority >= list[i - 1].priority, '条目未按 priority 升序');
   g('state').ui.onlyTeam = true;
   g('state').ui.filterRarity = 'all';
@@ -378,9 +472,13 @@ check('界面：localStorage 草稿写入与读回', () => {
   const raw = dom.localStorage.getItem('bgi_strategy_editor_drafts_v1');
   assert(raw, '草稿未写入');
   const drafts = JSON.parse(raw);
-  const key = '公式化锄地';
+  const key = g('draftKey')();
   assert(drafts[key], '未按策略名归档：' + Object.keys(drafts).join(','));
+  const parsed = g('parseDraftKey')(key);
+  assert(parsed.name === sampleName, '草稿名不对：' + JSON.stringify(parsed));
+  assert(parsed.version === 'v0.2', '草稿版本不对：' + JSON.stringify(parsed));
   assert(Array.isArray(drafts[key].json.actions), '草稿结构不对');
+  assert(drafts[key].json.actions.length === 72, '草稿动作数应为 72，实际 ' + drafts[key].json.actions.length);
   return `${key}：${drafts[key].json.actions.length} 条动作`;
 });
 
@@ -389,6 +487,7 @@ check('界面：localStorage 草稿写入与读回', () => {
 check('info.version：写在 author 下面、description 上面，空版本省略该字段', () => {
   restoreSample();
   const info = g('state').strategy.info;
+  info.version = '';                      // 主样例自带 v0.2，这里先清空再验证「空版本省略」
   assert(!('version' in g('buildJson')().info), '空版本不应写出 version 字段');
   info.version = 'v2.1';
   const o = g('buildJson')();
@@ -399,8 +498,7 @@ check('info.version：写在 author 下面、description 上面，空版本省�
   const res = g('analyzeImport')({ info: { name: 'n' }, actions: [{ name: 'x', action: 'wait(0.2)', index: 90001 }] });
   assert(res.info.version === '', '无 version 的策略导入后版本应为空：' + JSON.stringify(res.info.version));
   info.version = '';
-  g('applyImport')(g('analyzeImport')(JSON.parse(sampleText)));
-  g('applyRenumber')(g('planRenumber')());
+  restoreSample();
   return `name,author,version,description,config,preActions → 回读 ${back.info.version}；空版本省略`;
 });
 
@@ -466,17 +564,28 @@ check('草稿归档：按「策略名称 + 版本」两个条件，二者有其�
   return `${k1} ／ ${k2} ／ ${k3}（3 份，重名同版本覆盖）`;
 });
 
-check('界面：星级补录只影响筛选与显示，不进 JSON', () => {
+check('界面：星级直接显示 genshin-db 默认值（无人工补录/覆盖，不进 JSON）', () => {
   restoreSample();
   g('state').rarity = {};
+  assert(g('rarityOf')('芙宁娜') === '5', '芙宁娜默认应为 genshin-db 的 5★');
+  assert(g('rarityOf')('凯亚') === '4', '凯亚默认应为 genshin-db 的 4★');
+  assert(g('rarityOf')('达妮卡') === '5' && g('rarityOf')('安娜丝塔夏') === '5', '达妮卡/安娜丝塔夏应预置 5★');
+  assert(g('rarityOf')('旅行者') === '5', '旅行者应预置 5★');
   g('state').ui.filterRarity = '5';
-  assert(!g('filteredAvatars')().some(x => x.key === '芙宁娜'), '未标注星级时不应出现');
-  g('state').rarity['芙宁娜'] = '5';
-  assert(g('filteredAvatars')().some(x => x.key === '芙宁娜'), '补录五星后应出现');
+  assert(g('filteredAvatars')().some(x => x.key === '芙宁娜'), '默认五星应出现在五星筛选');
+  assert(!g('filteredAvatars')().some(x => x.key === '凯亚'), '四星不应出现在五星筛选');
+  // v0.28：人工补录入口已删除；旧 localStorage 残留的 state.rarity 不再影响默认星级
+  g('state').rarity = { '芙宁娜': '4', '凯亚': '5' };
+  assert(g('filteredAvatars')().some(x => x.key === '芙宁娜'), '旧本地覆盖不应改变默认星级（芙宁娜仍为五星）');
+  assert(!g('filteredAvatars')().some(x => x.key === '凯亚'), '旧本地覆盖不应改变默认星级（凯亚仍为四星）');
+  g('state').rarity = {};
+  g('state').ui.filterRarity = '4';
+  assert(g('filteredAvatars')().some(x => x.key === '凯亚'), '清空覆盖后恢复默认四星');
   g('state').ui.filterRarity = 'all';
+  g('state').rarity = {};
   const text = JSON.stringify(g('buildJson')());
   assert(!text.includes('"rarity"') && !text.includes('"star"'), '星级不应进入导出的 JSON');
-  return '星级仅本地保存，未污染导出';
+  return '默认星级来自 genshin-db；无人工补录入口，未污染导出';
 });
 
 check('界面：导出被拒绝时给出错误列表（不生成文件）', () => {
@@ -706,7 +815,7 @@ check('合并①：无法被 BetterGI 加载的策略按错误原因拒绝（fat
 });
 
 check('合并②：编号等方面需要先调整的策略提示「应先单独导入并编辑后，才可以与其他策略合并」', () => {
-  const early = JSON.parse(fs.readFileSync(path.join(workspaceRoot, '一些早期的JSON战斗策略', '火芙万茜.json'), 'utf8'));
+  const early = JSON.parse(fireText);
   const r = runMerge(early);
   assert(r.mode === 'needs-edit', '旧编号策略应判定为 needs-edit，实际 ' + r.mode);
   assert(r.reasons.some(t => t.includes('index')), '应列出编号问题：' + r.reasons.slice(0, 3).join('；'));
@@ -940,39 +1049,39 @@ check('合并⑩：当前策略里没被匹配到的动作原样保留；所有�
 });
 
 check('合并⑪：真实示例策略的副本（改 1 条指令 + 填版本）合并后仍能正常导出与校验', async () => {
-  // 把当前策略重置成示例策略：走一遍真实的导入流程（含重新编号）
-  g('doImportFromText')(sampleText, '公式化锄地（已修复）.json');
-  $('modalFoot').children.find(b => b.textContent.includes('调整编号后导入')).click();
+  // 把当前策略重置成主样例：走一遍真实的导入流程（主样例编号合规，直接导入）
+  g('doImportFromText')(sampleText, sampleName + '.json');
+  const importBtn = $('modalFoot').children.find(b => b.textContent.trim() === '导入');
+  assert(importBtn, '缺少「导入」按钮');
+  importBtn.click();
   await tick(); await tick();
-  if ($('modalTitle').innerHTML.includes('priority 需要修正')) {
-    $('modalFoot').children.find(b => b.textContent.includes('修正后导入')).click();
-    await tick(); await tick();
-  }
   g('closeModal')(null);
+  g('state').strategy.info.version = '';   // 先清空版本，下面用导入版本的 v-合并测试
   const base = g('buildJson')();
-  assert(base.actions.length === 28, '基准应是 28 条动作，实际 ' + base.actions.length);
+  assert(base.actions.length === 72, '基准应是 72 条动作，实际 ' + base.actions.length);
 
+  const target = '哥伦比娅-普攻';
   const copy = JSON.parse(JSON.stringify(base));
   copy.info.version = 'v-合并测试';
-  copy.actions.find(a => a.name === '满芙普攻').action = 'attack,attack,attack';
+  copy.actions.find(a => a.name === target).action = 'attack,attack,attack';
   const src = g('checkMergeSource')(copy);
   assert(src.mode === 'ok', '示例策略副本应能作为合并来源：' + src.reasons.join('；'));
   const plan = g('planMerge')(src);
   assert(plan.infoDiffs.length === 0, '当前版本为空时应直接采用导入版本，不该有冲突：' + JSON.stringify(plan.infoDiffs.map(d => d.field)));
   const conflicts = plan.items.filter(it => it.cur && it.diffs.length);
-  assert(conflicts.length === 1 && conflicts[0].src.name === '满芙普攻', '应只有 1 处动作差异，实际：' + JSON.stringify(conflicts.map(c => c.src.name)));
+  assert(conflicts.length === 1 && conflicts[0].src.name === target, '应只有 1 处动作差异，实际：' + JSON.stringify(conflicts.map(c => c.src.name)));
   const r = g('applyMergePlan')(plan, { info: {}, actions: { [conflicts[0].order]: 'replace' } });
   assert(r.ok, '合并失败：' + r.error);
-  assert(r.replaced.length === 1 && r.kept.length === 27, `应替换 1 条、保留 27 条，实际 ${r.replaced.length} / ${r.kept.length}`);
+  assert(r.replaced.length === 1 && r.kept.length === 71, `应替换 1 条、保留 71 条，实际 ${r.replaced.length} / ${r.kept.length}`);
   assert(g('state').strategy.info.version === 'v-合并测试', '版本应采用导入版本：' + g('state').strategy.info.version);
-  const merged = g('state').strategy.actions.find(a => a.name === '满芙普攻');
+  const merged = g('state').strategy.actions.find(a => a.name === target);
   assert(merged.action === 'attack,attack,attack', '指令应被替换：' + merged.action);
   const v = g('validateStrategy')();
   assert(v.errors.length === 0, '合并后不应有错误：' + v.errors.map(x => x.text).join('；'));
   const out = g('buildJson')();
   const back = g('analyzeImport')(out);
   assert(back.fatal.length === 0 && back.problems.length === 0, '合并后的导出回读有问题：' + back.fatal.concat(back.problems.map(p => p.text)).join('；'));
-  return `28 条动作里替换 1 条 + 采用导入版本；导出回读 ${out.actions.length} 条动作无问题`;
+  return `72 条动作里替换 1 条 + 采用导入版本；导出回读 ${out.actions.length} 条动作无问题`;
 });
 
 /* ============ 输出 ============ */

@@ -1,0 +1,336 @@
+{
+  "version": 1,
+  "source": "v0.25 效果自身 hitmark 白名单 = 已归档的历史施工文档 §6（保守接入 trigger_hit / action_start）；源数据 gcsim-extract/data/effect_hitmarks.json + gcsim-extract/data/effect_hitmarks.md 逐条源码审计。key = <gk>|<owner.status_key 或 raw_key>|<ability>（gk 与 buildFxHitmarks 同口径：aether*/lumine* → lumine<elem>）。ticks/hits/interval/model/trigger/ref 必须与源数据一致（check 逐条对账，mismatch=0）；a 默认取 inferred.trigger_action，仅 kirara 用 aOverride 按源码审计改判为 burst（ticks 必须落在源数据 action_offsets[a] 内）。excluded 为考虑过但未纳入的候选（不参与生成，仅供复核；每条 why 末尾带 v0.28 逐条复核结论，证据=源码/数据；未接入原因集中于触发 ICD 跨动作、触发源为效果自身 tick/不可达、无宿主状态段、层数上限等，均需引擎侧能力或 extract 增量，不硬造）。",
+  "entries": [
+    {
+      "key": "qiqi|qiqi-e|Herald of Frost: Skill Damage",
+      "ref": "action_start",
+      "trigger": "periodic",
+      "a": "skill",
+      "n": 0,
+      "model": "periodic",
+      "ticks": [96, 231, 291, 426, 486, 621, 681, 816, 876],
+      "interval": 60,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/qiqi/skill.go:123-145, internal/characters/qiqi/skill.go:41-121, internal/characters/qiqi/skill.go:17-18",
+      "evidence": "首次 tick = 技能命中帧(32f)后 +64f => 相对 E 起手 +96f；此后 +135f/+60f 交替，qiqi-e 持续 901f，共 9 次；tap/hold=1/hold=2 三变体 al=58 且 ef 完全相同 → 同一组 tick",
+      "note": "状态段由 ef start_delay=0 在 E 动作开始后的下一帧施加（引擎），9 个 tick 全部落在段内"
+    },
+    {
+      "key": "prune|prune-burst|Witchlure Bell",
+      "ref": "action_start",
+      "trigger": "periodic",
+      "a": "burst",
+      "n": 0,
+      "model": "periodic",
+      "ticks": [137, 254, 371, 488, 605, 722],
+      "interval": 117,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/prune/burst.go:69-106, internal/characters/prune/burst.go:26-67",
+      "evidence": "首次 tick 相对 Q 起手 +137f，此后每 +117f；prune-burst 在 Q+57f 施加、持续 756f → 段 [Q+57f, Q+813f]，6 个 tick 全在段内（下一次 +839f 超出段尾被裁切）",
+      "note": "源码条件「needs enemy within 10」；引擎为 0 距离木桩，恒满足"
+    },
+    {
+      "key": "kirara|kirara-cardamoms-expired|Cat Grass Cardamom Explosion",
+      "ref": "action_start",
+      "trigger": "other",
+      "a": "burst",
+      "aOverride": "source_audit: internal/characters/kirara/burst.go:12-122 — burst box 在 Q+38f 施加 kirara-cardamoms-expired(720f)，2 枚豆蔻 Q+180f 爆炸、其余 Q+800f +18f*i 爆炸；源数据 action_offsets.burst=[180,800] 与 primary.tick_offsets 完全一致，而 action_offsets.attack=[8,39,48]。inferred.trigger_action=attack 为提取误标（trigger_queue_offsets 只有效果自身队列 Cat Grass Cardamom Explosion，无 Normal N）。",
+      "n": 0,
+      "model": "single",
+      "ticks": [180, 800],
+      "interval": null,
+      "hits": 2,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/kirara/burst.go:12-122",
+      "evidence": "Q+38f 施加状态 720f；Q+180f 两枚豆蔻爆炸，其余 Q+800f +18f*i；2 次命中",
+      "note": "Q+800f 落在状态段 [Q+38f, Q+758f] 之外 → 轴侧按窗口 [startMs,endMs) 裁切，只显示 Q+180f 一次（不视为过计）；若严格按源数据 trigger_action=attack 会判连段号不可确定（triggerNiUnknown），此处按源码审计 override 为 burst 后接入"
+    },
+    {
+      "key": "sangonomiyakokomi|kokomiskill|Bake-Kurage",
+      "ref": "action_start",
+      "trigger": "periodic",
+      "a": "skill",
+      "n": 0,
+      "model": "periodic",
+      "ticks": [24, 150, 270, 390, 510, 630, 750],
+      "interval": 120,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/kokomi/skill.go:28-51, internal/characters/kokomi/skill.go:91-152, internal/characters/kokomi/skill.go:16",
+      "evidence": "首跳 +24f（技能命中帧），下一跳 +150f（24+126），此后每 +120f；kokomiskill 751f 内共 7 跳（最后 +750f 仍在段内，下一跳 +871f 超出段尾）",
+      "note": "tap/hold=1/hold=2 三变体 al=61 且 ef 完全相同 → 同一组 tick；首跳与 E 动作自身 hitmark（+24f）同帧（效果自身首跳即该 hitmark）"
+    },
+    {
+      "key": "sigewinne|sigewinne-skill|Rebound Hydrotherapy",
+      "ref": "action_start",
+      "trigger": "periodic",
+      "a": "skill",
+      "n": 0,
+      "model": "periodic",
+      "ticks": [35, 142, 249, 356, 463],
+      "interval": 107,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "h": [
+        [35, 142, 249, 356, 463],
+        [66, 173, 280, 387, 494],
+        [90, 197, 304, 411, 518]
+      ],
+      "src": "internal/characters/sigewinne/skill.go:64-111, internal/characters/sigewinne/skill.go:113-153, internal/characters/sigewinne/sigewinne.go:47-63",
+      "evidence": "首跳 = 技能命中帧（+35f tap / +66f 短按 / +90f 长按），此后每 +107f；5 跳（C1 8 跳）；末跳后删除 sigewinne-skill → 规则 maxFramesByHold={0:463,1:494,2:518}（C1 用 consMaxFramesByHold）",
+      "note": "h[holdTier] 给三档偏移（holdTier 0=tap / 1=hold=1 / 2=hold=2，与 TL_HOLD 档位下标一致）；t=h[0] 保持向后兼容；三档末跳都恰在状态移除帧前 1 帧，全部落在窗口内"
+    },
+    {
+      "key": "razor|razor-q|The Wolf Within 0",
+      "ref": "trigger_hit",
+      "trigger": "on_normal_attack",
+      "a": "attack",
+      "model": "on_trigger",
+      "ticks": [1],
+      "interval": null,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/razor/burst.go:83-123, internal/characters/razor/attack.go:65-73",
+      "evidence": "狼灵命中随普攻命中触发（CB 里 QueueAttack(1,1) → 触发命中后 +1f）；Normal 0 = NA1（首个 Hit 在 ActionStart+25f，源数据 trigger_queue_offsets[Normal 0].offset=25）→ tick 在 NA1 命中 +1f；每个普攻最多 1 次（done flag）；无 ICD；razor-q 900f、Q+32f 施加",
+      "note": "Normal 0..3 的 4 条仅连段号不同，trigger_hit 参考系下签名相同 → 输出按签名去重为 1 条（其余 3 条记 duplicate）；引擎 N3/N4 变体的 hitmarks 还含狼灵自身一击（ability = The Wolf Within N），轴侧 trigger_hit 只取每个动作的首个非落空 Hit 作触发，避免自触发"
+    },
+    {
+      "key": "razor|razor-q|The Wolf Within 1",
+      "ref": "trigger_hit",
+      "trigger": "on_normal_attack",
+      "a": "attack",
+      "model": "on_trigger",
+      "ticks": [1],
+      "interval": null,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/razor/burst.go:83-123, internal/characters/razor/attack.go:65-73",
+      "evidence": "Normal 1 = NA2（首个 Hit 在 ActionStart+16f，源数据 trigger_queue_offsets[Normal 1].offset=16）后 +1f 触发狼灵；无 ICD；每个普攻最多 1 次",
+      "note": "与 The Wolf Within 0 同签名 → duplicate（输出只保留 1 条）"
+    },
+    {
+      "key": "razor|razor-q|The Wolf Within 2",
+      "ref": "trigger_hit",
+      "trigger": "on_normal_attack",
+      "a": "attack",
+      "model": "on_trigger",
+      "ticks": [1],
+      "interval": null,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/razor/burst.go:83-123, internal/characters/razor/attack.go:65-73",
+      "evidence": "Normal 2 = NA3（首个 Hit 在 ActionStart+13f，源数据 trigger_queue_offsets[Normal 2].offset=13）后 +1f 触发狼灵；无 ICD；每个普攻最多 1 次",
+      "note": "与 The Wolf Within 0 同签名 → duplicate；引擎 N3 变体 hm 含狼灵自身一击（The Wolf Within 2），由首 Hit 规则排除自触发"
+    },
+    {
+      "key": "razor|razor-q|The Wolf Within 3",
+      "ref": "trigger_hit",
+      "trigger": "on_normal_attack",
+      "a": "attack",
+      "model": "on_trigger",
+      "ticks": [1],
+      "interval": null,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "src": "internal/characters/razor/burst.go:83-123, internal/characters/razor/attack.go:65-73",
+      "evidence": "Normal 3 = NA4（首个 Hit 在 ActionStart+38f，源数据 trigger_queue_offsets[Normal 3].offset=38）后 +1f 触发狼灵；无 ICD；每个普攻最多 1 次",
+      "note": "与 The Wolf Within 0 同签名 → duplicate；引擎 N4 变体 hm 含狼灵自身一击（The Wolf Within 3），由首 Hit 规则排除自触发"
+    },
+    {
+      "key": "zhongli|25|Stone Stele (Initial)",
+      "ref": "action_start",
+      "trigger": "on_skill",
+      "a": "skill",
+      "n": 0,
+      "model": "single",
+      "ticks": [24],
+      "interval": null,
+      "hits": 1,
+      "rows": 1,
+      "batch": 1,
+      "h": [
+        [24],
+        [48],
+        [48]
+      ],
+      "src": "internal/characters/zhongli/stele.go:14-32, internal/characters/zhongli/skill.go:46-98",
+      "evidence": "Stone Stele (Initial) 即 E 本体 hitmark：tap skill hm 在 +24f（ability=337 Stone Stele (Initial)）；hold=1/2 的 hm 第二击在 +48f（同 ability=337）；源数据 action_offsets.skill=[1,24,48]、tick_offsets=[24]、action_offsets 的 48 覆盖 hold 档 → h=[[24],[48],[48]]；E 在 +24（tap）/ +48（hold）施加岩脊状态（tap=状态 25 / hold=状态 49；TL_ACTIONS 钟离 skill ef），本 tick 是效果自身首击（与 E 本体同帧，非额外一跳）",
+      "note": "v0.28 复核后接入：原 excluded 的「同帧重复」与心海先例一致（效果自身首跳即 E 本体 hitmark，动作轴与增益轴同帧展示同一击，不视为额外伤害）；hold 档由 h 三档覆盖（TL_HOLD 2 档，hold=2 落 h[1]/h[2] 均为 48）。残余（数据/引擎近似，v0.28 报告已列）：① owner raw=25 只对应 tap 岩脊状态；hold 岩脊是状态 49（TL_STATUS_KEYS 有、TL_STATUSES 亦为岩脊 1860f），effect_hitmarks 无 49 的条目 → 只 hold E 时该段无 FX tick（周期共鸣 tick 同样缺失）；② tap 岩脊(25)段已开时再 hold E：hold 的 ActionStart 会被 action_start 条目按 holdTier=1 取 h[1]=48 在 25 段多挂 1 个 tick（action_start 不按 holdTier 过滤，与希格雯 h 档条目同一引擎近似；该 tick 时刻=hold 岩脊本体命中时刻，但归属到旧段）。tap 场景逐帧正确（+24f 与 E 本体同帧，+120f 起周期共鸣 ticks 照旧）"
+    }
+  ],
+  "excluded": [
+    {
+      "key": "navia|navia-arkhe-icd|Surging Blade",
+      "ref": "action_start",
+      "reason": "unmappedStatus",
+      "why": "owner.status_key=navia-arkhe-icd 不在 TL_STATUS_KEYS（无持续状态段可挂）；且 420f ICD、有命中门控。",
+      "src": "internal/characters/navia/skill.go:294-335, internal/characters/navia/skill.go:194"
+    },
+    {
+      "key": "neuvillette|neuvillette-aligned-icd|Spiritbreath Thorn (neuvillette)",
+      "ref": "action_start",
+      "reason": "unmappedStatus",
+      "why": "owner.status_key=neuvillette-aligned-icd 不在 TL_STATUS_KEYS（无持续状态段可挂）。",
+      "src": "internal/characters/neuvillette/skill.go:41-102"
+    },
+    {
+      "key": "beidou|beidouburst|Stormbreaker (Bounce)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 60f：60f 内的多段普攻/重击只触发一次；按每个命中 Hit 挂会过计（且 3 跳链式偏移 [1,2,3] 是同一触发内、非同一动作）。v0.28 复核：维持不接入——引擎 trigger_hit 无触发 ICD（只按每动作首个非落空 Hit），NA 间隔 16–38f 会跨动作过计；需引擎加 triggerIcd 或 extract 预计算冷却后的触发序列。",
+      "src": "internal/characters/beidou/burst.go:18-21,116-180"
+    },
+    {
+      "key": "dehya|dehya-field-status|Molten Inferno (DoT)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 150f（2.5s）+ 领域内条件；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——150f 触发 ICD 跨多个动作，引擎无触发 ICD 支持。",
+      "src": "internal/characters/dehya/skill.go:20-31,110-146"
+    },
+    {
+      "key": "albedo|26|Abiogenesis: Solar Isotoma (Tick)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 120f（2s）+ 领域内条件；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——120f 触发 ICD 跨多个动作，引擎无触发 ICD 支持。",
+      "src": "internal/characters/albedo/skill.go:55-80,105-157"
+    },
+    {
+      "key": "nicole|silent-contemplation|Arcane Projection",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 180f（3s）+ 最多 4 次上限；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——180f 触发 ICD + 4 次上限均无引擎支持。",
+      "src": "internal/characters/nicole/burst.go:124-176"
+    },
+    {
+      "key": "raidenshogun|raiden-e|Eye of Stormy Judgement (Strike)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 54f（0.9s）；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——54f 跨动作（如 N1 命中 +25 → N2 命中 +16 仅隔 41f），引擎无触发 ICD 支持。",
+      "src": "internal/characters/raiden/skill.go:104-152"
+    },
+    {
+      "key": "qiqi|qiqi-e|Herald of Frost: Coordinated Attack",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 132f（2.2s，每在场角色）+ 忽略 EC/燃烧/水扩散；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——132f 跨动作且触发源是场上角色命中（非七七自身），引擎 trigger_hit 只看属主角色命中。",
+      "src": "internal/characters/qiqi/skill.go:172-230"
+    },
+    {
+      "key": "luminepyro|travelerpyro-e|Scorching Threshold",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 180f（3s）+ 任意敌方受伤（on_hit 非攻击专属）；按每次命中 Hit 挂会过计（aetherpyro 行 gk 同为 luminepyro，key 与 luminepyro 行相同）。v0.28 复核：维持不接入——180f 跨动作；且触发是任意角色/效果命中（on_hit），引擎按属主动作命中 join 会错。",
+      "src": "internal/characters/traveler/common/pyro/skill.go:33-34,134,193-238"
+    },
+    {
+      "key": "luminepyro|travelerpyro-e|Scorching Threshold",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "同 aetherpyro 镜像：180f 触发 ICD；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——同 aetherpyro 行（180f 跨动作 + 非攻击专属 on_hit）。",
+      "src": "internal/characters/traveler/common/pyro/skill.go:33-34,134,193-238"
+    },
+    {
+      "key": "lumineelectro|travelerelectroburst|Falling Thunder",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 30f（0.5s）+ 仅 AttackTagNormal/Extra 且在场角色；按每次命中 Hit 挂会过计（aetherelectro 行 gk 同为 lumineelectro，key 与 lumineelectro 行相同）。v0.28 复核：维持不接入——30f 跨动作 + AttackTag 白名单无引擎支持。",
+      "src": "internal/characters/traveler/common/electro/burst.go:61-146"
+    },
+    {
+      "key": "lumineelectro|travelerelectroburst|Falling Thunder",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "同 aetherelectro 镜像：30f 触发 ICD + AttackTag 条件；按每次命中 Hit 挂会过计。v0.28 复核：维持不接入——同 aetherelectro 行（30f 跨动作 + AttackTag 条件）。",
+      "src": "internal/characters/traveler/common/electro/burst.go:61-146"
+    },
+    {
+      "key": "tartaglia|riptide|Riptide Flash",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 42f（0.7s）+ 需 riptide 目标与满蓄力水元素瞄准命中；按每次命中 Hit 挂会过计且条件未建模。v0.28 复核：维持不接入——42f 触发 ICD + 满蓄力/riptide 条件；引擎 aim 候选为 tap→Aimed Shot 与 hold=1→Fully-Charged Aimed Shot，无法只挂满蓄力。",
+      "src": "internal/characters/tartaglia/riptide.go:85-138"
+    },
+    {
+      "key": "tartaglia|riptide|Riptide Slash",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发 ICD 90f（1.5s）+ 需 riptide 目标与近战状态；按每次命中 Hit 挂会过计且条件未建模。v0.28 复核：维持不接入——90f 触发 ICD 跨动作 + 近战/riptide 条件。",
+      "src": "internal/characters/tartaglia/riptide.go:142-192"
+    },
+    {
+      "key": "xianyun|xianyun-burst|Starwicker",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "8 层上限未建模（超 8 次下落会过计）+ xianyun-airborne-buff 门控 + 3f 消耗 ICD；且当前引擎闲云 E 下落窗口显式暂缓、jump 不开窗 → 无法自然产生下落命中（不可测）。v0.28 复核：维持不接入——8 层上限与门控未建模，且无自然下落命中可触发。",
+      "src": "internal/characters/xianyun/burst.go:106-171, internal/characters/xianyun/burst.go:21-32"
+    },
+    {
+      "key": "faruzan|faruzan-e|Pressurized Collapse",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发源 Hurricane Arrow 变体（ability 296）不是引擎 aim 候选首选（tap→Aimed Shot、hold=1→Fully-Charged Aimed Shot 21），当前不可达；C6 路径另有 180f ICD；提取路径不唯一（n=3）。v0.28 复核：维持不接入——触发源不可达（引擎 aim 候选不含 Hurricane Arrow）。",
+      "src": "internal/characters/faruzan/skill.go:19,95-128; internal/characters/faruzan/aimed.go:93-101"
+    },
+    {
+      "key": "nilou|lingeringaeon|Lingering Aeon",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "lingeringaeon 是敌方状态（ef offAxis=1，增益轴无段可挂）；且 Q 动作有 2 个 hitmark（+91f 本体与 +212f Aeon 自身），按 Hit 匹配会自触发。v0.28 复核：维持不接入——敌方状态无增益段可挂 + 自触发。",
+      "src": "internal/characters/nilou/burst.go:62-88"
+    },
+    {
+      "key": "emilie|lumidouce-case|Cleardew Cologne (A1)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发源是柔灯之匣收集 tick（效果自身周期，不是动作 Hit），且需 Lv2 + scent>=2 门控；无法用 Hit→ActionStart join 表达。v0.28 复核：维持不接入——触发源是效果自身 tick，不是动作 Hit，trigger_hit join 无法表达。",
+      "src": "internal/characters/emilie/asc.go:13-45; internal/characters/emilie/lumidouce.go:120-146"
+    },
+    {
+      "key": "sigewinne|sigewinne-skill|Spiritbreath Thorn (sigewinne)",
+      "ref": "trigger_hit",
+      "reason": "notWhitelisted",
+      "why": "触发源是泡泡弹跳（效果自身 tick，不是动作 Hit）+ 600f ICD；无法用 Hit→ActionStart join 表达。v0.28 复核：维持不接入——触发源是效果自身 tick + 600f ICD。",
+      "src": "internal/characters/sigewinne/skill.go:172-196"
+    },
+    {
+      "key": "luminedendro|2|Lea Lotus Lamp (Explosion)",
+      "ref": "trigger_hit",
+      "reason": "reactionPending",
+      "why": "on_reaction 触发（aetherdendro/luminedendro 镜像 2 条）：依赖 Q92 Reaction 事件，未落地前不接（gain 轴无触发锚点）。",
+      "src": "internal/characters/traveler/common/dendro/burst.go"
+    },
+    {
+      "key": "fischl|oz-active|Thundering Retribution (A4)",
+      "ref": "trigger_hit",
+      "reason": "reactionPending",
+      "why": "on_reaction 触发 + 30f 触发 ICD；依赖 Q92 Reaction 事件。",
+      "src": "internal/characters/fischl/asc.go:23-83"
+    },
+    {
+      "key": "nahida|nahida-e|Tri-Karma Purification",
+      "ref": "trigger_hit",
+      "reason": "reactionPending",
+      "why": "on_reaction 触发 + 150f 触发 ICD；依赖 Q92 Reaction 事件。",
+      "src": "internal/characters/nahida/skill.go:184-230"
+    },
+    {
+      "key": "prune|prune-a1|Banehunter Oathhammer (A1)",
+      "ref": "trigger_hit",
+      "reason": "reactionPending",
+      "why": "on_reaction 触发；owner 为 passive（无状态键），依赖 Q92 Reaction 事件。",
+      "src": "internal/characters/prune/asc.go"
+    }
+  ]
+}
